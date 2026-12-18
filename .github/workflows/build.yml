@@ -1,0 +1,60 @@
+name: APKをつくる
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: ビルド
+        run: |
+          set -o pipefail
+          gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log
+
+      - name: 失敗したらログをのこす
+        if: failure()
+        run: |
+          git config user.name "build-bot"
+          git config user.email "build-bot@users.noreply.github.com"
+          tail -n 300 build.log > /tmp/build-log.txt || true
+          git checkout --orphan buildlog
+          git rm -rf --cached . > /dev/null
+          cp /tmp/build-log.txt build-log.txt
+          git add build-log.txt
+          git commit -m "build log ${{ github.run_number }}"
+          git push -f origin buildlog
+
+      - name: 名前をかえる
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk Kotaichi.apk
+          echo "TAG=v$(printf %04d ${{ github.run_number }})" >> $GITHUB_ENV
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kotaichi
+          path: Kotaichi.apk
+
+      - name: リリースに置く
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: こたいちチェッカー ${{ github.run_number }}
+          files: Kotaichi.apk
+          make_latest: "true"

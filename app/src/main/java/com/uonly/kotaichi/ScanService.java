@@ -1,0 +1,416 @@
+package com.uonly.kotaichi;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.graphics.drawable.Icon;
+import android.hardware.display.DisplayManager;
+import android.hardware.display.VirtualDisplay;
+import android.media.Image;
+import android.media.ImageReader;
+import android.media.projection.MediaProjection;
+import android.media.projection.MediaProjectionManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.IBinder;
+import android.os.Looper;
+import android.util.DisplayMetrics;
+import android.view.Gravity;
+import android.view.WindowManager;
+import android.widget.Toast;
+
+import com.google.mlkit.vision.common.InputImage;
+import com.google.mlkit.vision.text.Text;
+import com.google.mlkit.vision.text.TextRecognition;
+import com.google.mlkit.vision.text.TextRecognizer;
+import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.Executor;
+
+/** 画面をうつして文字を読んで、結果を上にだす */
+public class ScanService extends Service {
+
+    public static final String ACTION_STOP = "com.uonly.kotaichi.STOP";
+    public static volatile boolean running = false;
+
+    private MediaProjection projection;
+    private VirtualDisplay display;
+    private ImageReader reader;
+    private HandlerThread thread;
+    private Handler bg;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private WindowManager wm;
+    private OverlayView ov;
+    private WindowManager.LayoutParams lp;
+    private TextRecognizer recognizer;
+    private Calc calc;
+    private int W, H, dpi;
+
+    private volatile int[] mask = null;
+    private int[] prevSig = null;
+    private boolean changed = true, busy = false, stopped = false;
+    private int stable = 0;
+    private int[] px;
+
+    // 最後に読んだポケモン（評価画面で使う）
+    private List<Integer> lastMons = new ArrayList<>();
+    private int lastCp = -1, lastHp = -1;
+
+    // 候補
+    private final List<Calc.Cand> cands = new ArrayList<>();
+    private boolean exact = false;
+    private int candIdx = 0;
+
+    @Override
+    public IBinder onBind(Intent intent) { return null; }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent == null || ACTION_STOP.equals(intent.getAction())) { stopSelf(); return START_NOT_STICKY; }
+        startAsForeground();
+        if (projection != null) return START_NOT_STICKY;
+        int code = intent.getIntExtra("code", 0);
+        Intent data = intent.getParcelableExtra("data");
+        if (data == null) { stopSelf(); return START_NOT_STICKY; }
+        try {
+            setup(code, data);
+            running = true;
+        } catch (Exception e) {
+            Toast.makeText(this, "はじめられなかった: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            stopSelf();
+        }
+        return START_NOT_STICKY;
+    }
+
+    private void startAsForeground() {
+        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        NotificationChannel ch = new NotificationChannel("scan", "読みとり中", NotificationManager.IMPORTANCE_LOW);
+        nm.createNotificationChannel(ch);
+        PendingIntent stop = PendingIntent.getService(this, 1,
+                new Intent(this, ScanService.class).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent open = PendingIntent.getActivity(this, 2,
+                new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+        Notification n = new Notification.Builder(this, "scan")
+                .setSmallIcon(R.drawable.ic_app)
+                .setContentTitle("こたいちチェッカー動いてるよ")
+                .setContentText("ポケGOでポケモンの画面をひらくと読みとるよ")
+                .setContentIntent(open)
+                .setOngoing(true)
+                .addAction(new Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_app), "とめる", stop).build())
+                .build();
+        if (Build.VERSION.SDK_INT >= 29) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+        else startForeground(1, n);
+    }
+
+    private void setup(int code, Intent data) throws Exception {
+        calc = new Calc(asset("data.json"), asset("cpm.json"));
+        wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
+        DisplayMetrics dm = new DisplayMetrics();
+        wm.getDefaultDisplay().getRealMetrics(dm);
+        W = dm.widthPixels; H = dm.heightPixels; dpi = dm.densityDpi;
+
+        thread = new HandlerThread("scan");
+        thread.start();
+        bg = new Handler(thread.getLooper());
+
+        recognizer = TextRecognition.getClient(new JapaneseTextRecognizerOptions.Builder().build());
+
+        MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+        projection = mpm.getMediaProjection(code, data);
+        if (projection == null) throw new IllegalStateException("画面の許可がない");
+        projection.registerCallback(new MediaProjection.Callback() {
+            @Override public void onStop() { main.post(() -> stopSelf()); }
+        }, bg);
+        reader = ImageReader.newInstance(W, H, PixelFormat.RGBA_8888, 2);
+        display = projection.createVirtualDisplay("kotaichi", W, H, dpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, bg);
+
+        addOverlay();
+        bg.postDelayed(tick, 600);
+    }
+
+    private String asset(String name) throws Exception {
+        try (InputStream in = getAssets().open(name)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[16384]; int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            return out.toString(StandardCharsets.UTF_8.name());
+        }
+    }
+
+    // ---------------- パネル ----------------
+    private void addOverlay() {
+        ov = new OverlayView(this);
+        SharedPreferences sp = getSharedPreferences("kotaichi", MODE_PRIVATE);
+        lp = new WindowManager.LayoutParams(
+                ov.wantWidth(W), ov.wantHeight(),
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT);
+        lp.gravity = Gravity.TOP | Gravity.LEFT;
+        lp.x = sp.getInt("ovx", (W - lp.width) / 2);
+        lp.y = sp.getInt("ovy", (int) (H * 0.535f));
+        clampPos();
+        ov.setListener(new OverlayView.Listener() {
+            @Override public void onMove(int dx, int dy, boolean end) {
+                lp.x += dx; lp.y += dy; clampPos();
+                wm.updateViewLayout(ov, lp);
+                if (end) {
+                    getSharedPreferences("kotaichi", MODE_PRIVATE).edit().putInt("ovx", lp.x).putInt("ovy", lp.y).apply();
+                    updateMask();
+                }
+            }
+            @Override public void onPrev() { if (!cands.isEmpty()) { candIdx = (candIdx - 1 + cands.size()) % cands.size(); bg.post(() -> showCand()); } }
+            @Override public void onNext() { if (!cands.isEmpty()) { candIdx = (candIdx + 1) % cands.size(); bg.post(() -> showCand()); } }
+            @Override public void onStop() { stopSelf(); }
+            @Override public void onToggle() {
+                ov.setCollapsed(!ov.isCollapsed());
+                lp.width = ov.wantWidth(W); lp.height = ov.wantHeight(); clampPos();
+                wm.updateViewLayout(ov, lp);
+                updateMask();
+            }
+        });
+        wm.addView(ov, lp);
+        updateMask();
+    }
+
+    private void clampPos() {
+        lp.x = Math.max(0, Math.min(W - lp.width, lp.x));
+        lp.y = Math.max(0, Math.min(H - lp.height, lp.y));
+    }
+
+    private void updateMask() {
+        ov.post(() -> {
+            int[] loc = new int[2];
+            ov.getLocationOnScreen(loc);
+            int pad = 6;
+            mask = new int[]{loc[0] - pad, loc[1] - pad, loc[0] + ov.getWidth() + pad, loc[1] + ov.getHeight() + pad};
+        });
+    }
+
+    private void ui(Runnable r) { main.post(() -> { if (!stopped && ov != null) r.run(); }); }
+
+    // ---------------- 読みとりループ ----------------
+    private final Runnable tick = new Runnable() {
+        @Override public void run() {
+            if (stopped) return;
+            try { step(); } catch (Exception ignored) { }
+            if (!stopped) bg.postDelayed(this, 450);
+        }
+    };
+
+    private void step() {
+        Image img = reader.acquireLatestImage();
+        if (img == null) return;
+        Bitmap bmp;
+        try { bmp = toBitmap(img); } finally { img.close(); }
+        if (bmp == null || bmp.getWidth() != W || bmp.getHeight() != H) return; // 横向きとかは読まない
+        int[] m = mask;
+        int[] sig = signature(bmp, m);
+        int diff = prevSig == null ? 999 : sigDiff(sig, prevSig);
+        prevSig = sig;
+        if (diff > 7) {
+            if (!changed) ui(() -> ov.showReading());
+            changed = true; stable = 0;
+            return;
+        }
+        stable++;
+        if (changed && stable >= 1 && !busy) {
+            changed = false;
+            process(bmp, m);
+        }
+    }
+
+    private Bitmap toBitmap(Image img) {
+        Image.Plane pl = img.getPlanes()[0];
+        ByteBuffer buf = pl.getBuffer();
+        int w = img.getWidth(), h = img.getHeight();
+        int ps = pl.getPixelStride(), rs = pl.getRowStride();
+        int rowPad = rs - ps * w;
+        Bitmap tmp = Bitmap.createBitmap(w + rowPad / ps, h, Bitmap.Config.ARGB_8888);
+        tmp.copyPixelsFromBuffer(buf);
+        if (rowPad == 0) return tmp;
+        Bitmap out = Bitmap.createBitmap(tmp, 0, 0, w, h).copy(Bitmap.Config.ARGB_8888, true);
+        tmp.recycle();
+        return out;
+    }
+
+    private int[] signature(Bitmap b, int[] m) {
+        int gx = 24, gy = 48;
+        int[] s = new int[gx * gy];
+        for (int j = 0; j < gy; j++) {
+            int y = (int) ((j + 0.5f) * H / gy);
+            boolean model = y > H * 0.12f && y < H * 0.40f; // ポケモンが動いてるところは見ない
+            for (int i = 0; i < gx; i++) {
+                int x = (int) ((i + 0.5f) * W / gx);
+                if (model || (m != null && x >= m[0] && x <= m[2] && y >= m[1] && y <= m[3])) { s[j * gx + i] = -1; continue; }
+                int p = b.getPixel(x, y);
+                s[j * gx + i] = (((p >> 16) & 255) * 3 + ((p >> 8) & 255) * 6 + (p & 255)) / 10;
+            }
+        }
+        return s;
+    }
+
+    private int sigDiff(int[] a, int[] b) {
+        long sum = 0; int n = 0;
+        for (int i = 0; i < a.length; i++) {
+            if (a[i] < 0 || b[i] < 0) continue;
+            sum += Math.abs(a[i] - b[i]); n++;
+        }
+        return n == 0 ? 0 : (int) (sum / n);
+    }
+
+    private void process(Bitmap bmp, int[] m) {
+        if (px == null || px.length != W * H) px = new int[W * H];
+        bmp.getPixels(px, 0, W, 0, 0, W, H);
+        final int[] bars = Bars.read(px, W, H, m);
+        if (m != null) { // 自分のパネルは読まないように黒くぬる
+            Canvas c = new Canvas(bmp);
+            Paint p = new Paint(); p.setColor(Color.BLACK);
+            c.drawRect(new Rect(m[0], m[1], m[2], m[3]), p);
+        }
+        busy = true;
+        Executor ex = r -> bg.post(r);
+        recognizer.process(InputImage.fromBitmap(bmp, 0))
+                .addOnSuccessListener(ex, text -> { busy = false; handle(text, bars); })
+                .addOnFailureListener(ex, e -> { busy = false; changed = true; });
+    }
+
+    private void handle(Text text, int[] bars) {
+        List<Parser.Line> lines = new ArrayList<>();
+        for (Text.TextBlock b : text.getTextBlocks()) {
+            for (Text.Line l : b.getLines()) {
+                Rect r = l.getBoundingBox();
+                if (r == null) continue;
+                lines.add(new Parser.Line(l.getText(), r.left, r.top, r.right, r.bottom));
+            }
+        }
+        Parser.Reading rd = Parser.parse(lines, W, H, calc);
+        List<Calc.Cand> found = new ArrayList<>();
+
+        if (bars != null) {
+            // 評価画面：バーで個体値がきまる
+            List<Integer> mons = !rd.mons.isEmpty() ? rd.mons : lastMons;
+            int cpv = rd.cp > 0 ? rd.cp : lastCp;
+            int hpv = rd.hp > 0 ? rd.hp : -1;
+            if (mons.isEmpty()) { ui(() -> ov.showMessage("個体値は " + bars[0] + "/" + bars[1] + "/" + bars[2] + "\n先にポケモンの画面を見せると名前がわかるよ")); return; }
+            for (int mi : mons) {
+                int lv = cpv > 0 ? calc.levelFor(mi, bars[0], bars[1], bars[2], cpv, hpv) : -1;
+                if (lv >= 0) found.add(new Calc.Cand(mi, bars[0], bars[1], bars[2], lv));
+            }
+            if (found.isEmpty()) for (int mi : mons) found.add(new Calc.Cand(mi, bars[0], bars[1], bars[2], -1));
+            exact = true;
+        } else if (rd.ok()) {
+            lastMons = rd.mons; lastCp = rd.cp; lastHp = rd.hp;
+            for (int mi : rd.mons) found.addAll(calc.search(mi, rd.cp, rd.hp, 100));
+            exact = false;
+            if (found.isEmpty()) {
+                final String nm = calc.mons[rd.mons.get(0)].name;
+                ui(() -> ov.showMessage(nm + " CP" + rd.cp + " HP" + rd.hp + "\n読みまちがいかも…もう一回うつしてみて"));
+                return;
+            }
+        } else {
+            String why;
+            if (rd.cp > 0 && rd.mons.isEmpty()) why = "名前が読めない…\nニックネームだと読めないよ";
+            else if (rd.cp > 0 && rd.hp < 0) why = "HPが読めない…\nパネルがHPにかぶってたら動かしてね";
+            else why = "ポケモンの画面をひらいてね";
+            ui(() -> ov.showMessage(why));
+            return;
+        }
+        // ならべる：その中でいちばんいいランクが上の順
+        final int maxIdx = maxIdx(), floor = floor();
+        List<Object[]> scored = new ArrayList<>();
+        for (Calc.Cand c : found) scored.add(new Object[]{c, bestRank(c, maxIdx, floor)});
+        Collections.sort(scored, (a, b) -> Integer.compare((Integer) a[1], (Integer) b[1]));
+        cands.clear();
+        for (Object[] o : scored) cands.add((Calc.Cand) o[0]);
+        candIdx = 0;
+        showCand();
+    }
+
+    private int bestRank(Calc.Cand c, int maxIdx, int floor) {
+        int best = Integer.MAX_VALUE;
+        for (int m : calc.family(c.mon))
+            for (int L = 0; L < 3; L++) {
+                Calc.Result r = calc.eval(m, c.a, c.d, c.h, L, maxIdx, floor);
+                if (r != null && r.rank < best) best = r.rank;
+            }
+        return best;
+    }
+
+    /** 今えらんでる候補をパネルにだす（bgスレッドで） */
+    private void showCand() {
+        if (cands.isEmpty()) return;
+        Calc.Cand c = cands.get(Math.min(candIdx, cands.size() - 1));
+        int maxIdx = maxIdx(), floor = floor();
+        List<Object[]> all = new ArrayList<>();
+        for (int m : calc.family(c.mon))
+            for (int L = 0; L < 3; L++) {
+                Calc.Result r = calc.eval(m, c.a, c.d, c.h, L, maxIdx, floor);
+                if (r != null) all.add(new Object[]{m, L, r});
+            }
+        Collections.sort(all, (a, b) -> Integer.compare(((Calc.Result) a[2]).rank, ((Calc.Result) b[2]).rank));
+        OverlayView.Cell[] cells = new OverlayView.Cell[Math.min(3, all.size())];
+        for (int i = 0; i < cells.length; i++) {
+            Object[] o = all.get(i);
+            Calc.Mon m = calc.mons[(Integer) o[0]];
+            Calc.Result r = (Calc.Result) o[2];
+            OverlayView.Cell ce = new OverlayView.Cell();
+            ce.name = m.full();
+            ce.league = Calc.LEAGUE[(Integer) o[1]];
+            ce.rank = r.rank + "位";
+            ce.rankNum = r.rank;
+            ce.cp = "CP" + r.cp;
+            cells[i] = ce;
+        }
+        Calc.Mon me = calc.mons[c.mon];
+        int cpNow = c.lvIdx >= 0 ? calc.cp(me, c.a, c.d, c.h, c.lvIdx) : lastCp;
+        String title = me.full() + "  " + c.a + "/" + c.d + "/" + c.h + "  CP" + cpNow
+                + (c.lvIdx >= 0 ? "  PL" + lvText(c.lv()) : "");
+        String sub = exact ? "" : (cands.size() == 1 ? "1こだけ" : "評価でけってい");
+        final int idx = candIdx, n = cands.size();
+        ui(() -> ov.showData(title, sub, cells, idx, exact && n == 1 ? 1 : n));
+    }
+
+    private static String lvText(double lv) {
+        return lv == Math.floor(lv) ? String.valueOf((int) lv) : String.format(Locale.ROOT, "%.1f", lv);
+    }
+
+    private int maxIdx() { return getSharedPreferences("kotaichi", MODE_PRIVATE).getInt("maxIdx", 98); }
+    private int floor() { return getSharedPreferences("kotaichi", MODE_PRIVATE).getInt("floor", 0); }
+
+    @Override
+    public void onDestroy() {
+        stopped = true;
+        running = false;
+        try { if (ov != null) wm.removeView(ov); } catch (Exception ignored) { }
+        ov = null;
+        try { if (display != null) display.release(); } catch (Exception ignored) { }
+        try { if (projection != null) projection.stop(); } catch (Exception ignored) { }
+        try { if (reader != null) reader.close(); } catch (Exception ignored) { }
+        try { if (recognizer != null) recognizer.close(); } catch (Exception ignored) { }
+        if (thread != null) thread.quitSafely();
+        super.onDestroy();
+    }
+}
