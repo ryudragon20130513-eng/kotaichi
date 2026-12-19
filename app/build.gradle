@@ -10,8 +10,8 @@ android {
         applicationId 'com.uonly.kotaichi'
         minSdk 26
         targetSdk 34
-        versionCode 15
-        versionName '2.4'
+        versionCode 16
+        versionName '3.0'
     }
 
     // 毎回おなじカギでサインするから、上書きインストールできる

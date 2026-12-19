@@ -24,7 +24,8 @@ public class MainActivity extends Activity {
 
     private static final int REQ_CAPTURE = 10;
     private Button overlayBtn, notifBtn, startBtn, a11yBtn;
-    private LinearLayout lvRow, floorRow, thrRow, actRow, panelRow;
+    private LinearLayout lvRow, floorRow, thrRow, actRow, panelRow, modeRow, pmodeRow;
+    private Button boxBtn;
     private float dp;
 
     @Override
@@ -59,6 +60,18 @@ public class MainActivity extends Activity {
             stopService(new Intent(this, ScanService.class));
             refresh();
         }, false));
+        col.addView(space(16));
+
+        col.addView(text("つかう機能", 13, true, Color.rgb(147, 166, 212)));
+        col.addView(text("パネル", 13, false, Color.WHITE));
+        pmodeRow = row(); col.addView(pmodeRow);
+        col.addView(text("「バトル」にするとトレーナーバトル用のパネルになる（相手のゲージ技があと何発でうてるか）", 12, false, Color.rgb(147, 166, 212)));
+        col.addView(text("自動でやること", 13, false, Color.WHITE));
+        modeRow = row(); col.addView(modeRow);
+        col.addView(text("「手持ち登録」は評価をひらかないで、名前・CP・HP・技を読んで手持ちリストを作る（レイドとバトルに使う）", 12, false, Color.rgb(147, 166, 212)));
+        boxBtn = button("手持ちリスト", v -> showBox(), false);
+        col.addView(boxBtn);
+        col.addView(button("レイドのパーティを出す", v -> startActivity(new Intent(this, RaidActivity.class)), true));
         col.addView(space(16));
 
         col.addView(text("せってい", 13, true, Color.rgb(147, 166, 212)));
@@ -116,6 +129,7 @@ public class MainActivity extends Activity {
         notifBtn.setText((nt ? "✓ " : "") + "② 通知の許可");
         notifBtn.setVisibility(Build.VERSION.SDK_INT >= 33 ? View.VISIBLE : View.GONE);
         a11yBtn.setText((AutoService.inst != null ? "✓ " : "") + "③ 自動操作の許可");
+        boxBtn.setText("手持ちリスト（" + new Box(new java.io.File(getFilesDir(), "box.tsv")).list.size() + "匹）");
         startBtn.setText(ScanService.running ? "動いてるよ（もう一回おすとやりなおし）" : "スタート");
     }
 
@@ -143,6 +157,42 @@ public class MainActivity extends Activity {
         moveTaskToBack(true);
     }
 
+    private void showBox() {
+        Box b = new Box(new java.io.File(getFilesDir(), "box.tsv"));
+        Calc calc; MoveDb db;
+        try { calc = new Calc(asset("data.json"), asset("cpm.json")); db = new MoveDb(asset("moves.json"), asset("monextra.json")); }
+        catch (Exception e) { return; }
+        StringBuilder sb = new StringBuilder();
+        java.util.List<Box.Entry> l = new java.util.ArrayList<>(b.list);
+        l.sort((x, y) -> Integer.compare(y.cp, x.cp));
+        for (Box.Entry e : l) {
+            sb.append(calc.mons[e.mon].full()).append("  CP").append(e.cp);
+            if (e.exact && e.a >= 0) sb.append("  ").append(e.a).append('/').append(e.d).append('/').append(e.h);
+            if (e.fast >= 0) sb.append("\n   ").append(db.ja[e.fast]);
+            for (int c : e.charged) sb.append(" / ").append(db.ja[c]);
+            sb.append('\n');
+        }
+        if (sb.length() == 0) sb.append("まだだれもいないよ。「自動でやること」を「手持ち登録」にして、ポケGOで自動をおしてね");
+        TextView tv = new TextView(this);
+        tv.setText(sb); tv.setTextSize(13); tv.setTextIsSelectable(true);
+        tv.setPadding((int) (16 * dp), (int) (12 * dp), (int) (16 * dp), (int) (12 * dp));
+        ScrollView sv = new ScrollView(this); sv.addView(tv);
+        new android.app.AlertDialog.Builder(this).setTitle("手持ち " + b.list.size() + "匹").setView(sv)
+                .setPositiveButton("とじる", null)
+                .setNegativeButton("ぜんぶ消す", (d, w) -> new android.app.AlertDialog.Builder(this).setMessage("手持ちリストをぜんぶ消す？")
+                        .setPositiveButton("消す", (d2, w2) -> { b.clear(); refresh(); }).setNegativeButton("やめる", null).show())
+                .show();
+    }
+
+    private String asset(String name) throws Exception {
+        try (java.io.InputStream in = getAssets().open(name)) {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[16384]; int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            return out.toString("UTF-8");
+        }
+    }
+
     private void showLog() {
         StringBuilder sb = new StringBuilder();
         synchronized (ScanService.LOG) { for (String s : ScanService.LOG) sb.append(s).append('\n'); }
@@ -157,6 +207,8 @@ public class MainActivity extends Activity {
     // ---------- 設定のボタン ----------
     private void buildChips() {
         SharedPreferences sp = getSharedPreferences("kotaichi", MODE_PRIVATE);
+        chips(pmodeRow, new int[]{0, 1}, new String[]{"個体値", "バトル"}, "panelMode", sp.getInt("panelMode", 0));
+        chips(modeRow, new int[]{0, 1}, new String[]{"個体値チェック", "手持ち登録"}, "autoMode", sp.getInt("autoMode", 0));
         int pc = sp.getBoolean("startCollapsed", false) ? 1 : 0;
         chips(panelRow, new int[]{0, 1}, new String[]{"いつも出す", "小さくしておく"}, "panelTmp", pc);
         chips(lvRow, new int[]{78, 98, 100}, new String[]{"Lv40", "Lv50", "Lv51"}, "maxIdx", sp.getInt("maxIdx", 98));
@@ -183,6 +235,8 @@ public class MainActivity extends Activity {
             t.setOnClickListener(x -> {
                 if (key.equals("panelTmp")) getSharedPreferences("kotaichi", MODE_PRIVATE).edit().putBoolean("startCollapsed", v == 1).apply();
                 else getSharedPreferences("kotaichi", MODE_PRIVATE).edit().putInt(key, v).apply();
+                if (key.equals("panelMode") && ScanService.running)
+                    startService(new Intent(this, ScanService.class).setAction(ScanService.ACTION_MODE));
                 buildChips();
             });
             row.addView(t);

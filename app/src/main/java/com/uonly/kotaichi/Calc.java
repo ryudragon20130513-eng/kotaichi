@@ -153,6 +153,15 @@ public final class Calc {
         }
     }
 
+    /** そのリーグの1位の個体値 {a, d, h, Lvの番号}。出れないときは null */
+    public int[] rank1(int mi, int league, int maxIdx) {
+        Table t = table(mi, CAPS[league], maxIdx, 0);
+        int best = -1;
+        for (int k = 0; k < 4096; k++) if (t.rank[k] == 1) { best = k; break; }
+        if (best < 0) return null;
+        return new int[]{best / 256, (best / 16) % 16, best % 16, t.idx[best]};
+    }
+
     /** 自分と進化先ぜんぶ */
     public List<Integer> family(int mi) {
         List<Integer> out = new ArrayList<>();

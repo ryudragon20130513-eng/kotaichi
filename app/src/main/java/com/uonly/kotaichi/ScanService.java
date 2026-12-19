@@ -55,6 +55,7 @@ public class ScanService extends Service {
 
     public static final String ACTION_STOP = "com.uonly.kotaichi.STOP";
     public static final String ACTION_CALIB = "com.uonly.kotaichi.CALIB";
+    public static final String ACTION_MODE = "com.uonly.kotaichi.MODE";
     public static volatile boolean running = false;
 
     // 自動モードの記録（アプリの「ログを見る」で見れる）
@@ -76,6 +77,9 @@ public class ScanService extends Service {
     private TextRecognizer recognizer;
     private Calc calc;
     private Vision vision;
+    private MoveDb db;
+    private Box box;
+    private Battle battle;
     private int W, H, dpi;
 
     private volatile int[] mask = null;
@@ -112,6 +116,7 @@ public class ScanService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent == null || ACTION_STOP.equals(intent.getAction())) { stopSelf(); return START_NOT_STICKY; }
         if (ACTION_CALIB.equals(intent.getAction())) { if (ov != null) showCalib(); return START_NOT_STICKY; }
+        if (ACTION_MODE.equals(intent.getAction())) { if (ov != null || bv != null) applyMode(); return START_NOT_STICKY; }
         startAsForeground();
         if (projection != null) return START_NOT_STICKY;
         int code = intent.getIntExtra("code", 0);
@@ -150,6 +155,9 @@ public class ScanService extends Service {
     private void setup(int code, Intent data) throws Exception {
         calc = new Calc(asset("data.json"), asset("cpm.json"));
         try (InputStream in = getAssets().open("refs.bin")) { vision = new Vision(new java.io.BufferedInputStream(in)); }
+        db = new MoveDb(asset("moves.json"), asset("monextra.json"));
+        box = new Box(new java.io.File(getFilesDir(), "box.tsv"));
+        battle = new Battle(calc, db);
         wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
         DisplayMetrics dm = new DisplayMetrics();
         wm.getDefaultDisplay().getRealMetrics(dm);
@@ -173,6 +181,7 @@ public class ScanService extends Service {
 
         addOverlay();
         bg.postDelayed(tick, 600);
+        if (prefs().getInt("panelMode", 0) == 1) main.postDelayed(this::applyMode, 300);
     }
 
     private String asset(String name) throws Exception {
@@ -274,7 +283,7 @@ public class ScanService extends Service {
     };
 
     private void step() {
-        if (runner != null) return; // 自動中は自動のほうが画面を見る
+        if (runner != null || bv != null) return; // 自動中・バトル中はそっちが画面を見る
         Image img = reader.acquireLatestImage();
         if (img == null) return;
         Bitmap bmp;
@@ -499,6 +508,293 @@ public class ScanService extends Service {
     }
 
 
+
+    // ================= 手持ち =================
+    private void saveExact() {
+        if (cands.isEmpty() || lastCp <= 0 || lastHp <= 0) return;
+        Calc.Cand c = cands.get(0);
+        Box.Entry e = new Box.Entry();
+        e.mon = c.mon; e.cp = lastCp; e.hp = lastHp; e.a = c.a; e.d = c.d; e.h = c.h; e.lvIdx = c.lvIdx; e.exact = c.lvIdx >= 0;
+        e.time = System.currentTimeMillis();
+        box.upsert(e); box.save();
+    }
+
+    /** 画面の下のほうから技を読む */
+    private int[] ocrMoves(Frame f) throws Exception {
+        int y0 = (int) (H * 0.76f), hh = H - y0;
+        Bitmap part = Bitmap.createBitmap(f.bmp, 0, y0, W, hh);
+        Bitmap small = Bitmap.createScaledBitmap(part, (int) (W * OCR_SCALE), (int) (hh * OCR_SCALE), true);
+        Text text = Tasks.await(recognizer.process(InputImage.fromBitmap(small, 0)));
+        List<Integer> out = new ArrayList<>();
+        for (Text.TextBlock b : text.getTextBlocks())
+            for (Text.Line l : b.getLines()) {
+                String s = l.getText().replaceAll("[0-9A-Za-z\\s/.,:+*-]", "");
+                if (s.length() < 2) continue;
+                int m = db.find(s);
+                if (m >= 0 && !out.contains(m)) out.add(m);
+            }
+        int[] r = new int[out.size()];
+        for (int i = 0; i < r.length; i++) r[i] = out.get(i);
+        return r;
+    }
+
+    /** 自動で手持ちを登録していく（評価はひらかない。速い） */
+    private void runBoxLoop() throws Exception {
+        AutoService a;
+        int fails = 0, noChange = 0, count = 0;
+        log("手持ち登録スタート");
+        while (auto) {
+            a = AutoService.inst;
+            if (a == null) { log("自動操作の許可がない"); return; }
+            Frame f = waitSettled(0, 1800);
+            if (f == null) continue;
+            if (Bars.read(f.px, W, H, mask) != null) { // 評価画面がひらいてたらとじる
+                tapThrough(LEADER_X * W, LEADER_Y * H);
+                Thread.sleep(500);
+                continue;
+            }
+            Parser.Reading rd = ocrTop(f);
+            px = f.px;
+            List<Integer> sp = rd.hp > 0 && (rd.cp > 0 || !rd.cpFrags.isEmpty()) ? determineSpecies(rd, false) : new ArrayList<>();
+            if (sp.isEmpty() || rd.cp <= 0) {
+                log("登録できなかった（CP" + rd.cp + " HP" + rd.hp + "）");
+                if (++fails >= 6) { stopAuto("読めないのがつづいたから止めたよ（" + count + "匹登録）"); return; }
+            } else {
+                fails = 0;
+                int mi = sp.get(0);
+                int[] mv = ocrMoves(f);
+                Box.Entry e = new Box.Entry();
+                e.mon = mi; e.cp = rd.cp; e.hp = rd.hp; e.time = System.currentTimeMillis();
+                e.nick = rd.nameText != null ? rd.nameText : "";
+                List<Calc.Cand> cs = calc.search(mi, rd.cp, rd.hp, 100);
+                if (cs.size() == 1) { Calc.Cand c = cs.get(0); e.a = c.a; e.d = c.d; e.h = c.h; e.lvIdx = c.lvIdx; e.exact = true; }
+                List<Integer> ch = new ArrayList<>();
+                for (int m : mv) {
+                    if (db.fast[m]) { if (e.fast < 0) e.fast = m; }
+                    else if (!ch.contains(m)) ch.add(m);
+                }
+                e.charged = new int[ch.size()];
+                for (int i = 0; i < e.charged.length; i++) e.charged[i] = ch.get(i);
+                box.upsert(e);
+                count++;
+                if (count % 5 == 0) box.save();
+                final String msg = "登録: " + calc.mons[mi].full() + " CP" + rd.cp + (e.fast >= 0 ? " " + db.ja[e.fast] : "") + "（" + box.list.size() + "匹）";
+                ui(() -> ov.flash(msg));
+                log(msg + (e.charged.length > 0 ? " / " + db.ja[e.charged[0]] : ""));
+            }
+            boolean moved = swipeAndWait(a, SWIPE_Y);
+            if (!moved) moved = swipeAndWait(a, 0.22f);
+            if (!moved) {
+                if (++noChange >= 2) { box.save(); stopAuto("最後まで見たかも（" + count + "匹登録した）"); return; }
+            } else noChange = 0;
+        }
+        box.save();
+    }
+
+    // ================= トレーナーバトルのパネル =================
+    private BattleView bv;
+    private WindowManager.LayoutParams blp;
+    private volatile Thread battleThread = null;
+
+    /** 設定にあわせて、個体値パネルかバトルパネルを出す */
+    private void applyMode() {
+        boolean battleMode = prefs().getInt("panelMode", 0) == 1;
+        if (battleMode && bv == null) {
+            if (auto) { auto = false; ov.setAuto(false); }
+            ov.setVisibility(View.GONE);
+            showBattle();
+        } else if (!battleMode && bv != null) {
+            hideBattle();
+            ov.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void showBattle() {
+        bv = new BattleView(this);
+        blp = new WindowManager.LayoutParams(bv.wantWidth(W), bv.wantHeight(),
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT);
+        blp.gravity = Gravity.TOP | Gravity.LEFT;
+        blp.x = prefs().getInt("bvx", (W - blp.width) / 2);
+        blp.y = prefs().getInt("bvy", (int) (H * 0.14f));
+        battle.league = prefs().getInt("battleLeague", 0);
+        bv.league = Calc.LEAGUE[battle.league == 2 ? 3 : battle.league];
+        bv.setListener(new BattleView.Listener() {
+            @Override public void onMove(int dx, int dy, boolean end) {
+                blp.x = Math.max(0, Math.min(W - blp.width, blp.x + dx));
+                blp.y = Math.max(0, Math.min(H - blp.height, blp.y + dy));
+                wm.updateViewLayout(bv, blp);
+                if (end) prefs().edit().putInt("bvx", blp.x).putInt("bvy", blp.y).apply();
+                updateBattleMask();
+            }
+            @Override public void onNextFast() { synchronized (battle) { battle.nextFast(); } }
+            @Override public void onOppUsed(int i) { synchronized (battle) { if (i < battle.oppCharged.length) battle.oppUsed(battle.oppCharged[i]); } }
+            @Override public void onReset() { synchronized (battle) { if (battle.opp >= 0) battle.setOpponent(battle.opp); } }
+            @Override public void onClose() {
+                prefs().edit().putInt("panelMode", 0).apply();
+                applyMode();
+            }
+            @Override public void onLeague() {
+                synchronized (battle) {
+                    battle.league = (battle.league + 1) % 3;
+                    prefs().edit().putInt("battleLeague", battle.league).apply();
+                    bv.league = Calc.LEAGUE[battle.league == 2 ? 3 : battle.league];
+                    if (battle.opp >= 0) battle.setOpponent(battle.opp);
+                }
+            }
+        });
+        wm.addView(bv, blp);
+        updateBattleMask();
+        Thread th = new Thread(() -> { try { runBattle(); } catch (Exception e) { log("バトル: " + e); } }, "battle");
+        battleThread = th;
+        th.start();
+    }
+
+    private void hideBattle() {
+        battleThread = null;
+        try { if (bv != null) wm.removeView(bv); } catch (Exception ignored) { }
+        bv = null;
+        updateMask();
+    }
+
+    private void updateBattleMask() {
+        bv.post(() -> {
+            if (bv == null) return;
+            int[] loc = new int[2];
+            bv.getLocationOnScreen(loc);
+            mask = new int[]{loc[0] - 6, loc[1] - 6, loc[0] + bv.getWidth() + 6, loc[1] + bv.getHeight() + 6};
+        });
+    }
+
+    /** 名前（読んだ文字）からポケモンをさがす：そのまま、1文字ちがい、うしろに何かついてる */
+    private int monByText(String text) {
+        String raw = Parser.nameNorm(text);
+        java.util.regex.Matcher tg = java.util.regex.Pattern.compile("[A-Za-z0-9].*$").matcher(raw);
+        if (tg.find() && tg.start() >= 2) raw = raw.substring(0, tg.start());
+        if (raw.length() < 2) return -1;
+        List<Integer> hit = calc.byName.get(raw);
+        if (hit != null) return hit.get(0);
+        String pre = null;
+        for (String n : calc.byName.keySet())
+            if (n.length() >= 3 && raw.startsWith(n) && (pre == null || n.length() > pre.length())) pre = n;
+        if (pre != null) return calc.byName.get(pre).get(0);
+        for (String n : calc.byName.keySet())
+            if (n.length() >= 4 && Math.abs(n.length() - raw.length()) <= 1 && Parser.dist(n, raw) <= 1) return calc.byName.get(n).get(0);
+        return -1;
+    }
+
+    private Box.Entry myBoxEntry(int mon, int league) {
+        int cap = league == 0 ? 1500 : league == 1 ? 2500 : 999999;
+        Box.Entry best = null;
+        for (Box.Entry e : box.list) if (e.mon == mon && e.cp <= cap && (best == null || e.cp > best.cp)) best = e;
+        return best;
+    }
+
+    private int[] bandSig(Frame f) {
+        int gx = 16, gy = 6;
+        int[] s = new int[gx * gy];
+        for (int j = 0; j < gy; j++) {
+            int y = (int) (H * (0.02f + 0.12f * (j + 0.5f) / gy));
+            for (int i = 0; i < gx; i++) {
+                int p = f.px[y * W + (int) (W * (0.5f + 0.5f * (i + 0.5f) / gx))];
+                s[j * gx + i] = (((p >> 16) & 255) * 3 + ((p >> 8) & 255) * 6 + (p & 255)) / 10;
+            }
+        }
+        return s;
+    }
+
+    private void runBattle() throws Exception {
+        Thread me = Thread.currentThread();
+        long last = System.currentTimeMillis(), lastOcr = 0;
+        int[] ref = null;
+        boolean visible = false;
+        log("バトルパネル スタート");
+        while (battleThread == me && !stopped) {
+            Frame f = grabFrame();
+            long now = System.currentTimeMillis(), dt = now - last;
+            last = now;
+            if (f != null) {
+                if (ref != null) visible = sigDiff(bandSig(f), ref) < 22;
+                if (now - lastOcr > 900) {
+                    lastOcr = now;
+                    Bitmap top = Bitmap.createBitmap(f.bmp, 0, 0, W, (int) (H * 0.25f));
+                    int[] m = mask;
+                    if (m != null && m[1] < H * 0.25f) {
+                        top = top.copy(Bitmap.Config.ARGB_8888, true);
+                        Canvas c = new Canvas(top); Paint p = new Paint(); p.setColor(Color.BLACK);
+                        c.drawRect(new Rect(m[0], m[1], m[2], m[3]), p);
+                    }
+                    Text text = Tasks.await(recognizer.process(InputImage.fromBitmap(top, 0)));
+                    int opp = -1, mine = -1;
+                    for (Text.TextBlock b : text.getTextBlocks())
+                        for (Text.Line l : b.getLines()) {
+                            Rect r = l.getBoundingBox();
+                            if (r == null) continue;
+                            int mon = monByText(l.getText());
+                            if (mon < 0) continue;
+                            if (r.centerX() > W / 2) { if (opp < 0) opp = mon; } else if (mine < 0) mine = mon;
+                        }
+                    synchronized (battle) {
+                        if (opp >= 0) {
+                            if (opp != battle.opp) { battle.setOpponent(opp); log("相手: " + calc.mons[opp].full()); }
+                            ref = bandSig(f); visible = true;
+                        } else visible = false;
+                        if (mine >= 0 && mine != battle.me) { battle.me = mine; battle.myEntry = myBoxEntry(mine, battle.league); }
+                    }
+                }
+                synchronized (battle) { if (visible && battle.opp >= 0) battle.activeMs += dt; }
+            }
+            renderBattle(!visible);
+            Thread.sleep(150);
+        }
+    }
+
+    private void renderBattle(boolean paused) {
+        String title, fastLine, stage = "";
+        BattleView.Row[] rows;
+        int energy;
+        synchronized (battle) {
+            if (battle.opp < 0) {
+                title = "相手をさがしてる…"; fastLine = "バトルがはじまると相手の名前を読むよ"; rows = new BattleView.Row[0]; energy = 0;
+            } else {
+                title = "相手: " + calc.mons[battle.opp].full() + (battle.me >= 0 ? "  vs " + calc.mons[battle.me].name : "");
+                int f = battle.oppFast;
+                fastLine = f >= 0 ? "技1: " + db.ja[f] + "（" + db.turns[f] + "ターン・+" + db.pvpEnergy[f] + "）  " + battle.fastCount() + "発" : "技1: ?";
+                rows = new BattleView.Row[battle.oppCharged.length];
+                for (int i = 0; i < rows.length; i++) {
+                    int c = battle.oppCharged[i];
+                    BattleView.Row r = new BattleView.Row();
+                    r.name = (i + 1) + " " + db.ja[c] + "(" + db.pvpEnergy[c] + ")";
+                    int n = battle.fastsUntil(c);
+                    r.ready = n == 0;
+                    r.until = n == 0 ? "うてる！" : "あと" + n + "発 " + String.format(Locale.ROOT, "%.1f秒", battle.secondsUntil(c));
+                    double hr = battle.hitRatio(c);
+                    r.hit = hr >= 0 ? "受けると" + Battle.hitLabel(hr) : "";
+                    r.hitLevel = hr >= 1 ? 3 : hr >= 0.5 ? 2 : 1;
+                    rows[i] = r;
+                }
+                energy = battle.energy();
+                StringBuilder sb = new StringBuilder();
+                if (battle.oppAtkStage != 0) sb.append("相手攻撃").append(sgn(battle.oppAtkStage)).append("  ");
+                if (battle.oppDefStage != 0) sb.append("相手防御").append(sgn(battle.oppDefStage)).append("  ");
+                if (battle.myAtkStage != 0) sb.append("自分攻撃").append(sgn(battle.myAtkStage)).append("  ");
+                if (battle.myDefStage != 0) sb.append("自分防御").append(sgn(battle.myDefStage));
+                stage = sb.toString();
+            }
+        }
+        final String t0 = title, f0 = fastLine, s0 = stage;
+        final BattleView.Row[] r0 = rows;
+        final int e0 = energy;
+        main.post(() -> {
+            if (bv == null) return;
+            bv.title = t0; bv.fastLine = f0; bv.rows = r0; bv.energy = e0; bv.stageLine = s0; bv.paused = paused;
+            bv.invalidate();
+        });
+    }
+
+    private static String sgn(double v) { return (v > 0 ? "+" : "") + (int) v; }
+
     // ================= 自動（決まった場所をパッとおす版） =================
     // 場所（1080x2340の画面で見た位置を割合にしたもの）
     private static final float MEDAL_X = 0.861f, MEDAL_Y = 0.842f;   // 評価のメダル（右下の1個上）
@@ -512,7 +808,7 @@ public class ScanService extends Service {
     private void startRunner() {
         if (runner != null) return;
         Thread th = new Thread(() -> {
-            try { runLoop(); }
+            try { if (prefs().getInt("autoMode", 0) == 1) runBoxLoop(); else runLoop(); }
             catch (InterruptedException ignored) { }
             catch (Exception e) { log("エラー: " + e); }
             finally {
@@ -694,6 +990,7 @@ public class ScanService extends Service {
                 lastBars = bars; lastCp = rd.cp; lastHp = rd.hp;
                 lastFrags = rd.cp > 0 ? new ArrayList<>() : rd.cpFrags;
                 showExact(sp.get(0));
+                saveExact();
                 int thr = prefs().getInt("thr", 100), act = prefs().getInt("act", 0);
                 String[] tag = judge(thr);
                 Calc.Mon mon = calc.mons[sp.get(0)];
@@ -1172,6 +1469,9 @@ public class ScanService extends Service {
         stopped = true;
         running = false;
         auto = false;
+        battleThread = null;
+        try { if (bv != null) wm.removeView(bv); } catch (Exception ignored) { }
+        try { if (box != null) box.save(); } catch (Exception ignored) { }
         try { if (ov != null) wm.removeView(ov); } catch (Exception ignored) { }
         try { if (calibView != null) wm.removeView(calibView); } catch (Exception ignored) { }
         ov = null;
