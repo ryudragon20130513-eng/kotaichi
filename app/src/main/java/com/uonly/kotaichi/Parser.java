@@ -22,7 +22,7 @@ final class Parser {
         int cp = -1, hp = -1, cpBottom = -1;
         List<Integer> mons = new ArrayList<>();
         String rawName = "";
-        boolean nameExact = false;
+        boolean nameExact = false, lucky = false;
         String nameText = null;
         List<String> cpFrags = new ArrayList<>();
         int[] nameRect = null;
@@ -83,6 +83,7 @@ final class Parser {
                 }
             }
         }
+        for (Line ln : lines) if (ln.text.contains("キラ")) R.lucky = true;
         // ---- 名前の場所（ニックネームでも。名前を変えるときタップする）----
         if (hpY > 0) {
             int bestHg = 0;

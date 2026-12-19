@@ -181,7 +181,7 @@ public class ScanService extends Service {
 
         addOverlay();
         bg.postDelayed(tick, 600);
-        if (prefs().getInt("panelMode", 0) == 1) main.postDelayed(this::applyMode, 300);
+        prefs().edit().putInt("panelMode", 0).apply(); // バトルのパネルは今はなし
     }
 
     private String asset(String name) throws Exception {
@@ -516,7 +516,7 @@ public class ScanService extends Service {
         if (menu != null) { hideMenu(); return; }
         menu = new MenuView(this);
         boolean battleMode = prefs().getInt("panelMode", 0) == 1;
-        menu.current = battleMode ? 1 : auto ? (prefs().getInt("autoMode", 0) == 1 ? 2 : 0) : -1;
+        menu.current = auto ? (prefs().getInt("autoMode", 0) == 1 ? 1 : 0) : -1;
         WindowManager.LayoutParams mlp = new WindowManager.LayoutParams(menu.wantWidth(), menu.wantHeight(),
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
@@ -525,7 +525,7 @@ public class ScanService extends Service {
         mlp.gravity = Gravity.TOP | Gravity.LEFT;
         mlp.x = W - mlp.width - (int) (8 * getResources().getDisplayMetrics().density);
         mlp.y = Math.max(0, lp.y - mlp.height - (int) (6 * getResources().getDisplayMetrics().density));
-        menu.setListener(i -> { hideMenu(); pick(i); });
+        menu.setListener(i -> { hideMenu(); pick(i == 1 ? 2 : i == 2 ? 3 : i); });
         wm.addView(menu, mlp);
     }
 
@@ -589,6 +589,43 @@ public class ScanService extends Service {
             default:
                 break;
         }
+    }
+
+    // ================= 博士に送るか =================
+    /** ふつうの野生でとれる、めずらしくないポケモン以外 */
+    private static final java.util.Set<String> RARE = new java.util.HashSet<>(java.util.Arrays.asList(
+            "パッチール", "アンノーン", "ドーブル", "メタモン", "カクレオン", "ラブカス", "ジーランス", "ポワルン", "ミツハニー", "コフキムシ", "コフーライ", "ビビヨン",
+            "フラベベ", "フラエッテ", "フラージェス", "トリミアン", "ヤミラミ", "ノコッチ", "ミニリュウ", "ハクリュー", "カイリュー", "ヨーギラス", "サナギラス", "バンギラス",
+            "タツベイ", "コモルー", "ボーマンダ", "ダンバル", "メタング", "メタグロス", "フカマル", "ガバイト", "ガブリアス", "モノズ", "ジヘッド", "サザンドラ",
+            "ヌメラ", "ヌメイル", "ヌメルゴン", "ジャラコ", "ジャランゴ", "ジャラランガ", "ドラメシヤ", "ドロンチ", "ドラパルト", "セビエ", "セゴール", "セグレイブ",
+            "ピチュー", "ピィ", "ププリン", "トゲピー", "ムチュール", "エレキッド", "ブビィ", "ソーナノ", "ルリリ", "マネネ", "ウソハチ", "ゴンベ", "リオル", "タマンタ",
+            "チリーン", "リーシャン", "イーブイ", "ラプラス", "カビゴン", "ポリゴン", "ストライク", "カイロス", "ケンタロス", "ガルーラ", "バリヤード", "カモネギ"));
+
+    /** のこす理由。null なら博士に送ってOKな候補 */
+    private String keepReason(Frame f, Parser.Reading rd, int mi) {
+        Calc.Mon m = calc.mons[mi];
+        int fl = db.monFlags[mi];
+        if ((fl & 1) != 0) return "伝説";
+        if ((fl & 2) != 0) return "幻";
+        if ((fl & 4) != 0) return "ウルトラビースト";
+        if ((fl & 8) != 0) return "地域限定";
+        if ((fl & 16) != 0) return "交換できない";
+        if ((fl & 32) != 0) return "御三家";
+        if (RARE.contains(m.name)) return "めずらしい";
+        for (int k : calc.family(mi)) if (RARE.contains(calc.mons[k].name)) return "めずらしい進化先";
+        if (!m.form.isEmpty() && !m.form.equals("アローラ") && !m.form.equals("ガラル") && !m.form.equals("ヒスイ") && !m.form.equals("パルデア")) return "すがたちがい";
+        if (rd.lucky) return "キラ";
+        if (rd.nameText == null || !isPlainName(rd.nameText, m.name)) return "ニックネームつき";
+        if (starFilled(f.px, (int) (STAR_X * W), (int) (STAR_Y * H))) return "お気に入り";
+        int ct = Vision.cardTop(f.px, W, H);
+        if (ct <= 0) return "見た目が確かめられない";
+        int y0 = rd.cp > 0 && rd.cpBottom > 0 ? rd.cpBottom + H / 200 : (int) (H * 0.045);
+        float[] feat = Vision.feature(f.px, W, H, y0, ct - 16 * W / 1080);
+        if (feat == null) return "見た目が確かめられない";
+        double[] v = vision.variantScores(feat, mi);
+        if (v[1] < 99 && v[1] <= v[0] + 0.08) return "色ちがいかも";
+        if (v[2] < v[0] - 0.02) return "コスチュームかも";
+        return null;
     }
 
     // ================= 手持ち =================
@@ -1131,6 +1168,14 @@ public class ScanService extends Service {
                 String[] tag = judge(thr);
                 Calc.Mon mon = calc.mons[sp.get(0)];
                 log(mon.full() + " " + bars[0] + "/" + bars[1] + "/" + bars[2] + " → " + (tag != null ? tag[1] : thr + "位以内じゃない"));
+                if (tag == null && prefs().getInt("trash", 0) > 0) {
+                    String keep = keepReason(f, rd, sp.get(0));
+                    if (keep == null) {
+                        log("博士に送る候補（おためし）: " + mon.full() + " " + bars[0] + "/" + bars[1] + "/" + bars[2]);
+                        ui(() -> ov.flash("博士に送る候補：" + mon.full()));
+                        Thread.sleep(600);
+                    } else log("のこす: " + keep);
+                }
                 if (tag != null) {
                     doFast(a, f, rd, tag, act, mon);
                     if (!auto) return;

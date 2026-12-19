@@ -35,6 +35,7 @@ final class MoveDb {
     final double[][] buff; // {自分攻撃, 自分防御, 相手攻撃, 相手防御, 確率}
     final double[] pvePow;
     final int[][] monTypes, monFast, monCharged;
+    final int[] monFlags; // 1伝説 2幻 4ウルトラビースト 8地域限定 16交換できない 32御三家
     final int[][][] rec; // [ポケモン][0=スーパー,1=ハイパー,2=マスター] = {技1, ゲージ技1, ゲージ技2}
     final Map<String, Integer> byJa = new HashMap<>();
 
@@ -56,11 +57,12 @@ final class MoveDb {
             if (!byJa.containsKey(key)) byJa.put(key, i);
         }
         List<?> ex = (List<?>) Json.parse(extraJson);
-        monTypes = new int[ex.size()][]; monFast = new int[ex.size()][]; monCharged = new int[ex.size()][]; rec = new int[ex.size()][3][];
+        monTypes = new int[ex.size()][]; monFlags = new int[ex.size()]; monFast = new int[ex.size()][]; monCharged = new int[ex.size()][]; rec = new int[ex.size()][3][];
         for (int i = 0; i < ex.size(); i++) {
             List<?> e = (List<?>) ex.get(i);
             monTypes[i] = ints(e.get(0)); monFast[i] = ints(e.get(1)); monCharged[i] = ints(e.get(2));
             for (int k = 0; k < 3; k++) rec[i][k] = ints(e.get(3 + k));
+            monFlags[i] = e.size() > 6 ? num(e.get(6)) : 0;
         }
     }
 

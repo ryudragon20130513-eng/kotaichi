@@ -62,7 +62,9 @@ for p in keep:
     for c in (1500, 2500, 10000):
         s = rec[c].get(p['speciesId']) or rec[c].get(p['speciesId'] + '_shadow') or []
         r.append([midx[x] for x in s if x in midx])
-    extra.append([t, fm, sorted(set(cm), key=cm.index), r[0], r[1], r[2]])
+    tags = p.get('tags') or []
+    flags = sum(b for name, b in (('legendary', 1), ('mythical', 2), ('ultrabeast', 4), ('regional', 8), ('untradeable', 16), ('starter', 32)) if name in tags)
+    extra.append([t, fm, sorted(set(cm), key=cm.index), r[0], r[1], r[2], flags])
 json.dump(moves, open(os.path.join(OUT, 'moves.json'), 'w', encoding='utf-8'), ensure_ascii=False, separators=(',', ':'))
 json.dump(extra, open(os.path.join(OUT, 'monextra.json'), 'w', encoding='utf-8'), ensure_ascii=False, separators=(',', ':'))
 print('moves', len(moves), 'pokemon', len(extra))

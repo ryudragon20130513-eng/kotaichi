@@ -41,7 +41,7 @@ final class Vision {
         Map<Integer, Double> best = new HashMap<>();
         java.util.Set<Integer> ok = new java.util.HashSet<>(allowed);
         for (int i = 0; i < n; i++) {
-            int m = mon[i] & 0xffff;
+            int m = mon[i] & 0x3fff;
             if (!ok.contains(m)) continue;
             double s = score(f, i);
             Double b = best.get(m);
@@ -51,6 +51,19 @@ final class Vision {
         for (Map.Entry<Integer, Double> e : best.entrySet()) out.add(new Guess(e.getKey(), e.getValue()));
         out.sort((a, b) -> Double.compare(a.score, b.score));
         return out;
+    }
+
+    /** そのポケモンの「ふつう／色ちがい／コスチューム」それぞれ一番近い点数（小さいほど近い。ないときは99） */
+    double[] variantScores(float[] f, int m) {
+        double[] r = {99, 99, 99};
+        for (int i = 0; i < n; i++) {
+            if ((mon[i] & 0x3fff) != m) continue;
+            double s = score(f, i);
+            boolean shiny = (mon[i] & 0x8000) != 0, cos = (mon[i] & 0x4000) != 0;
+            int k = cos ? 2 : shiny ? 1 : 0;
+            if (s < r[k]) r[k] = s;
+        }
+        return r;
     }
 
     private double score(float[] f, int ri) {

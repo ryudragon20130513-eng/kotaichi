@@ -14,7 +14,7 @@ public class MenuView extends View {
 
     public interface Listener { void onPick(int i); }
 
-    static final String[] ITEMS = {"個体値チェック", "バトル", "手持ち登録", "とじる"};
+    static final String[] ITEMS = {"個体値チェック", "手持ち登録", "とじる"};
     private final float dp;
     private final Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG), txt = new Paint(Paint.ANTI_ALIAS_FLAG), line = new Paint(Paint.ANTI_ALIAS_FLAG);
     private Listener listener;

@@ -26,7 +26,7 @@ public class MainActivity extends Activity {
     private Button overlayBtn, notifBtn, startBtn, a11yBtn;
     private LinearLayout lvRow, floorRow, thrRow, actRow, panelRow, modeRow, pmodeRow;
     private Button boxBtn;
-    private LinearLayout limitRow, minCpRow, movesRow;
+    private LinearLayout limitRow, minCpRow, movesRow, trashRow;
     private float dp;
 
     @Override
@@ -64,12 +64,9 @@ public class MainActivity extends Activity {
         col.addView(space(16));
 
         col.addView(text("つかう機能", 13, true, Color.rgb(147, 166, 212)));
-        col.addView(text("パネル", 13, false, Color.WHITE));
-        pmodeRow = row(); col.addView(pmodeRow);
-        col.addView(text("「バトル」にするとトレーナーバトル用のパネルになる（相手のゲージ技があと何発でうてるか）", 12, false, Color.rgb(147, 166, 212)));
         col.addView(text("自動でやること", 13, false, Color.WHITE));
         modeRow = row(); col.addView(modeRow);
-        col.addView(text("「手持ち登録」は評価をひらかないで、名前・CP・HP・技を読んで手持ちリストを作る（レイドとバトルに使う）", 12, false, Color.rgb(147, 166, 212)));
+        col.addView(text("「手持ち登録」は評価をひらかないで、名前・CP・HPを読んで手持ちリストを作る（レイドに使う）", 12, false, Color.rgb(147, 166, 212)));
         col.addView(text("手持ち登録のしかた", 13, false, Color.WHITE));
         col.addView(text("何匹まで", 12, false, Color.rgb(147, 166, 212)));
         limitRow = row(); col.addView(limitRow);
@@ -107,6 +104,9 @@ public class MainActivity extends Activity {
         col.addView(text("やること", 13, false, Color.WHITE));
         actRow = row();
         col.addView(actRow);
+        col.addView(text("博士に送る（どのリーグでも上位に入らない、ふつうのポケモン）", 13, false, Color.WHITE));
+        trashRow = row(); col.addView(trashRow);
+        col.addView(text("今は「おためし」で、送る候補をパネルとログで知らせるだけ。伝説・幻・色ちがい・キラ・お気に入り・ニックネームつき・コスチューム・めずらしいポケモンは候補にしない", 12, false, Color.rgb(147, 166, 212)));
         col.addView(text("※自動中は1ぴきずつ右下のメダルをおして評価をひらいて、バーで個体値をちゃんと見てから決めるよ\n" +
                 "※名前は「カチコールSL12位」みたいになる。自分でつけたニックネーム（カイリューML5みたいなの）は変えない\n" +
                 "※自動でタップするアプリはポケGOのルールではダメって言われてるから、使うときは自分で決めてね", 12, false, Color.rgb(255, 210, 110)));
@@ -115,7 +115,7 @@ public class MainActivity extends Activity {
         col.addView(text("つかいかた", 13, true, Color.rgb(147, 166, 212)));
         col.addView(text(
                 "1. スタートをおして「画面全体」をえらぶ（ポケGOの上に小さい「IV」が出る）\n" +
-                "   「IV」をタップすると、個体値チェック／バトル／手持ち登録をえらべる\n" +
+                "   「IV」をタップすると、個体値チェック／手持ち登録をえらべる\n" +
                 "2. ポケGOでポケモンの画面をひらく\n" +
                 "3. パネルにポケモンの名前がでる\n" +
                 "4. 右下のメダルで評価をひらくと、バーを読んで個体値と順位がでる\n" +
@@ -217,8 +217,8 @@ public class MainActivity extends Activity {
     // ---------- 設定のボタン ----------
     private void buildChips() {
         SharedPreferences sp = getSharedPreferences("kotaichi", MODE_PRIVATE);
-        chips(pmodeRow, new int[]{0, 1}, new String[]{"個体値", "バトル"}, "panelMode", sp.getInt("panelMode", 0));
         chips(modeRow, new int[]{0, 1}, new String[]{"個体値チェック", "手持ち登録"}, "autoMode", sp.getInt("autoMode", 0));
+        chips(trashRow, new int[]{0, 1}, new String[]{"しない", "おためし"}, "trash", sp.getInt("trash", 0));
         chips(limitRow, new int[]{50, 100, 200, 0}, new String[]{"50", "100", "200", "ぜんぶ"}, "boxLimit", sp.getInt("boxLimit", 0));
         chips(minCpRow, new int[]{0, 1500, 2000, 2500}, new String[]{"なし", "1500", "2000", "2500"}, "boxMinCp", sp.getInt("boxMinCp", 0));
         chips(movesRow, new int[]{0, 1}, new String[]{"読まない（速い）", "読む"}, "boxMoves", sp.getInt("boxMoves", 0));
