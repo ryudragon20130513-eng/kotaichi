@@ -26,7 +26,7 @@ public class MainActivity extends Activity {
     private Button overlayBtn, notifBtn, startBtn, a11yBtn;
     private LinearLayout lvRow, floorRow, thrRow, actRow, panelRow, modeRow, pmodeRow;
     private Button boxBtn;
-    private LinearLayout limitRow, minCpRow, movesRow, trashRow;
+    private LinearLayout limitRow, minCpRow, movesRow, trashRow, trashLimitRow;
     private float dp;
 
     @Override
@@ -106,7 +106,9 @@ public class MainActivity extends Activity {
         col.addView(actRow);
         col.addView(text("博士に送る（どのリーグでも上位に入らない、ふつうのポケモン）", 13, false, Color.WHITE));
         trashRow = row(); col.addView(trashRow);
-        col.addView(text("送っていいのは今の野生でふつうに出るポケモンだけ。伝説・幻・色ちがい・キラ・お気に入り・ニックネームつき・コスチューム・めずらしいポケモンは送らない。「おためし」は知らせるだけ。「本当に送る」はボックスの一番左上のポケモンから自動をはじめてね", 12, false, Color.rgb(147, 166, 212)));
+        col.addView(text("タグをつけるのは何匹まで", 12, false, Color.rgb(147, 166, 212)));
+        trashLimitRow = row(); col.addView(trashLimitRow);
+        col.addView(text("ふつうに出るポケモンだけ。伝説・幻・色ちがい・キラ・お気に入り・ニックネームつき・コスチューム・めずらしいポケモン（とその一家）はのこす。\n「タグ」：いらないポケモンに「捨てる」タグをつけていく。先にポケGOで「捨てる」っていうタグを1回作っておいてね（タグがないときは名前のうしろに「捨」をつける）。あとでポケGOの検索で #捨てる（または 捨）で出して、まとめて博士に送れる\n「送る」：1ぴきずつ博士に送る（おそい）。ボックスの一番左上からはじめてね", 12, false, Color.rgb(147, 166, 212)));
         col.addView(text("※自動中は1ぴきずつ右下のメダルをおして評価をひらいて、バーで個体値をちゃんと見てから決めるよ\n" +
                 "※名前は「カチコールSL12位」みたいになる。自分でつけたニックネーム（カイリューML5みたいなの）は変えない\n" +
                 "※自動でタップするアプリはポケGOのルールではダメって言われてるから、使うときは自分で決めてね", 12, false, Color.rgb(255, 210, 110)));
@@ -218,7 +220,8 @@ public class MainActivity extends Activity {
     private void buildChips() {
         SharedPreferences sp = getSharedPreferences("kotaichi", MODE_PRIVATE);
         chips(modeRow, new int[]{0, 1}, new String[]{"個体値チェック", "手持ち登録"}, "autoMode", sp.getInt("autoMode", 0));
-        chips(trashRow, new int[]{0, 1, 2}, new String[]{"しない", "おためし", "本当に送る"}, "trash", sp.getInt("trash", 0));
+        chips(trashRow, new int[]{0, 1, 2, 3}, new String[]{"しない", "おためし", "タグ", "送る"}, "trash", sp.getInt("trash", 0));
+        chips(trashLimitRow, new int[]{50, 100, 0}, new String[]{"50匹", "100匹", "ぜんぶ"}, "trashLimit", sp.getInt("trashLimit", 0));
         chips(limitRow, new int[]{50, 100, 200, 0}, new String[]{"50", "100", "200", "ぜんぶ"}, "boxLimit", sp.getInt("boxLimit", 0));
         chips(minCpRow, new int[]{0, 1500, 2000, 2500}, new String[]{"なし", "1500", "2000", "2500"}, "boxMinCp", sp.getInt("boxMinCp", 0));
         chips(movesRow, new int[]{0, 1}, new String[]{"読まない（速い）", "読む"}, "boxMoves", sp.getInt("boxMoves", 0));

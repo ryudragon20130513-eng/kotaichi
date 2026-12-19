@@ -36,6 +36,7 @@ public final class Calc {
 
     public final Mon[] mons;
     private boolean[] hasParent;
+    private int[] parent;
     public final double[] cpm;
     /** 名前(カタカナ) → 番号たち */
     public final Map<String, List<Integer>> byName = new HashMap<>();
@@ -53,7 +54,9 @@ public final class Calc {
             byName.computeIfAbsent(Kana.norm(mons[i].name), x -> new ArrayList<>()).add(i);
         }
         hasParent = new boolean[mons.length];
-        for (Mon m : mons) for (int k : m.kids) hasParent[k] = true;
+        parent = new int[mons.length];
+        java.util.Arrays.fill(parent, -1);
+        for (int i = 0; i < mons.length; i++) for (int k : mons[i].kids) { hasParent[k] = true; if (parent[k] < 0) parent[k] = i; }
         List<?> c = (List<?>) Json.parse(cpmJson);
         cpm = new double[c.size()];
         for (int i = 0; i < cpm.length; i++) cpm[i] = ((Number) c.get(i)).doubleValue();
@@ -160,6 +163,13 @@ public final class Calc {
         for (int k = 0; k < 4096; k++) if (t.rank[k] == 1) { best = k; break; }
         if (best < 0) return null;
         return new int[]{best / 256, (best / 16) % 16, best % 16, t.idx[best]};
+    }
+
+    /** 進化前もふくめた一家ぜんぶ（いちばん最初の進化前から） */
+    public List<Integer> wholeFamily(int mi) {
+        int r = mi, guard = 0;
+        while (parent[r] >= 0 && guard++ < 5) r = parent[r];
+        return family(r);
     }
 
     /** 自分と進化先ぜんぶ */

@@ -600,7 +600,11 @@ public class ScanService extends Service {
             "タツベイ", "コモルー", "ボーマンダ", "ダンバル", "メタング", "メタグロス", "フカマル", "ガバイト", "ガブリアス", "モノズ", "ジヘッド", "サザンドラ",
             "ヌメラ", "ヌメイル", "ヌメルゴン", "ジャラコ", "ジャランゴ", "ジャラランガ", "ドラメシヤ", "ドロンチ", "ドラパルト", "セビエ", "セゴール", "セグレイブ",
             "ピチュー", "ピィ", "ププリン", "トゲピー", "ムチュール", "エレキッド", "ブビィ", "ソーナノ", "ルリリ", "マネネ", "ウソハチ", "ゴンベ", "リオル", "タマンタ",
-            "チリーン", "リーシャン", "イーブイ", "ラプラス", "カビゴン", "ポリゴン", "ストライク", "カイロス", "ケンタロス", "ガルーラ", "バリヤード", "カモネギ"));
+            "チリーン", "リーシャン", "イーブイ", "ラプラス", "カビゴン", "ポリゴン", "ストライク", "カイロス", "ケンタロス", "ガルーラ", "バリヤード", "カモネギ",
+            "ラッキー", "ハピナス", "プテラ", "オムナイト", "カブト", "リリーラ", "アノプス", "ズガイドス", "タテトプス", "プロトーガ", "アーケン", "チゴラス", "アマルス",
+            "ヒンバス", "ミロカロス", "ヨマワル", "ラルトス", "タマザラシ", "ヤミラミ", "クチート", "アブソル", "ザングース", "ハブネーク", "ルナトーン", "ソルロック",
+            "ゴンベ", "ジーランス", "カクレオン", "ドーブル", "メテノ", "ミミッキュ", "ヨワシ", "タイレーツ", "ジュラルドン", "ガラガラ", "オドリドリ", "ジガルデ",
+            "ガラル", "ノコッチ", "ルカリオ", "コイキング", "ギャラドス", "ヒトモシ", "キバゴ", "ジーランス", "シビシラス", "ゴビット", "ポワルン", "チャーレム"));
 
     /** のこす理由。null なら博士に送ってOKな候補 */
     private final java.util.Set<String> WILD = new java.util.HashSet<>();
@@ -608,7 +612,8 @@ public class ScanService extends Service {
     private String keepReason(Frame f, Parser.Reading rd, int mi) {
         Calc.Mon m = calc.mons[mi];
         int fl = db.monFlags[mi];
-        if (!WILD.contains(m.name)) return "今の野生でふつうに出ない";
+        // めずらしい一家（進化前・進化後ふくめて）は送らない。ふつうに出るポケモンはOK
+        for (int k : calc.wholeFamily(mi)) if (RARE.contains(calc.mons[k].name)) return "めずらしい一家（" + calc.mons[k].name + "）";
         if ((fl & 1) != 0) return "伝説";
         if ((fl & 2) != 0) return "幻";
         if ((fl & 4) != 0) return "ウルトラビースト";
@@ -631,6 +636,69 @@ public class ScanService extends Service {
         return null;
     }
 
+
+
+    // ================= 「捨てる」タグ =================
+    /** 評価をとじて → ≡ → タグ → 「捨てる」 → もどる。タグがないときは名前のうしろに「捨」をつける */
+    private String markTrash(AutoService a, Parser.Reading rd, Calc.Mon mon) throws Exception {
+        main.post(() -> setPanel(false));
+        Thread.sleep(400);
+        try { return markInner(a, rd, mon); }
+        finally { main.post(() -> setPanel(true)); Thread.sleep(400); }
+    }
+
+    private String markInner(AutoService a, Parser.Reading rd, Calc.Mon mon) throws Exception {
+        tapThrough(LEADER_X * W, LEADER_Y * H); // 評価をとじる
+        Frame d = waitSettled(300, 2000);
+        if (d == null) return "画面がない";
+        Parser.Reading now = ocrTop(d);
+        if (now.hp != rd.hp || (rd.cp > 0 && now.cp > 0 && now.cp != rd.cp)) return "ちがうポケモンになってた";
+        // ≡ → タグ
+        tapThrough(MENU_X * W, MENU_Y * H);
+        Frame mf = waitSettled(350, 1800);
+        Object[] item = null;
+        if (mf != null) for (Object[] l : ocrLines(mf, 0.30f, 0.98f)) if (((String) l[0]).trim().equals("タグ")) item = l;
+        if (item != null) {
+            tapThrough((Float) item[1], (Float) item[2]);
+            Frame tf = waitSettled(400, 2000);
+            if (tf != null) {
+                List<Object[]> tl = ocrLines(tf, 0.05f, 0.98f);
+                Object[] tag = findLine(tl, "捨てる");
+                if (tag == null) tag = findLine(tl, "博士に送る");
+                if (tag != null) {
+                    tapThrough((Float) tag[1], (Float) tag[2]);
+                    Thread.sleep(400);
+                    Frame tf2 = waitSettled(200, 1200);
+                    Object[] done = null;
+                    if (tf2 != null) {
+                        List<Object[]> t2 = ocrLines(tf2, 0.05f, 0.98f);
+                        for (String s : new String[]{"完了", "保存", "決定", "OK", "ＯＫ", "適用"}) { done = findLine(t2, s); if (done != null) break; }
+                    }
+                    if (done != null) tapThrough((Float) done[1], (Float) done[2]);
+                    else a.back();
+                    Thread.sleep(500);
+                    return "OK(タグ)";
+                }
+            }
+            a.back(); // タグの画面をとじる
+            Thread.sleep(600);
+        } else {
+            tapThrough(MENU_X * W, MENU_Y * H); // メニューをとじる
+            Thread.sleep(400);
+        }
+        // タグがつけられなかった → 名前のうしろに「捨」をつける（ポケGOで「捨」で検索できる）
+        Frame d2 = waitSettled(300, 1500);
+        Parser.Reading r2 = d2 != null ? ocrTop(d2) : null;
+        if (r2 == null || r2.nameRect == null || !isPlainName(r2.nameText, mon.name)) return "タグも名前もつけられなかった";
+        String newName = makeName(mon.name, "捨");
+        int[] nr = r2.nameRect;
+        tapThrough((nr[0] + nr[2]) / 2f, (nr[1] + nr[3]) / 2f);
+        Thread.sleep(700);
+        String res = a.typeAndOk(newName);
+        Thread.sleep(300);
+        if (okDialogShown()) { tapThrough(OK_X * W, OK_Y * H); Thread.sleep(500); }
+        return "OK(名前→" + newName + "／" + res + ")";
+    }
 
     // ================= 博士に送る（本当に） =================
     private int keptCp = -1;
@@ -1245,12 +1313,12 @@ public class ScanService extends Service {
 
     private void runLoop() throws Exception {
         AutoService a = AutoService.inst;
-        int noChange = 0, fails = 0, rereads = 0, stuck = 0, sent = 0;
+        int noChange = 0, fails = 0, rereads = 0, stuck = 0, sent = 0, marked = 0;
         log("自動スタート");
         while (auto) {
             a = AutoService.inst;
             if (a == null) { log("自動操作の許可がない"); return; }
-            if (++stuck > 4) { // 同じところで何回もまわってる → 自分でなおす
+            if (++stuck > 8) { // 同じところで何回もまわってる → 自分でなおす
                 log("止まってるっぽい → 評価をひらきなおす");
                 ui(() -> ov.flash("止まってたから直してる…"));
                 recover(a);
@@ -1309,14 +1377,28 @@ public class ScanService extends Service {
                 log(mon.full() + " " + bars[0] + "/" + bars[1] + "/" + bars[2] + " → " + (tag != null ? tag[1] : thr + "位以内じゃない"));
                 if (tag == null && prefs().getInt("trash", 0) > 0) {
                     String keep = keepReason(f, rd, sp.get(0));
-                    if (keep == null && prefs().getInt("trash", 0) == 2) {
+                    int tm = prefs().getInt("trash", 0);
+                    if (keep == null && tm == 2) {
+                        // 「捨てる」タグをつける（あとでまとめて送る）
+                        log("捨てるタグ: " + mon.full() + " " + bars[0] + "/" + bars[1] + "/" + bars[2]);
+                        String res = markTrash(a, rd, mon);
+                        log("→ " + res);
+                        marked++;
+                        final int m2 = marked; final String r2 = res;
+                        ui(() -> ov.flash(r2.startsWith("OK") ? "捨てるタグ：" + mon.full() + "（" + m2 + "匹目）" : "マークできなかった：" + r2));
+                        int lim = prefs().getInt("trashLimit", 0);
+                        if (lim > 0 && marked >= lim) { stopAuto(marked + "匹に捨てるタグをつけたよ"); return; }
+                        // 評価をひらきなおしてから次へ
+                        tapThrough(MEDAL_X * W, MEDAL_Y * H);
+                        waitBars(2500);
+                    } else if (keep == null && tm == 3) {
                         log("博士に送る: " + mon.full() + " " + bars[0] + "/" + bars[1] + "/" + bars[2]);
                         String res = transfer(a, rd, mon);
                         log("→ " + res);
                         if (res.startsWith("OK")) { sent++; final int s2 = sent; ui(() -> ov.flash("博士に送った：" + mon.full() + "（" + s2 + "匹目）")); continue; }
                         if (res.startsWith("STOP")) { stopAuto(res.substring(5)); return; }
                         ui(() -> ov.flash("送れなかった：" + res));
-                        continue; // 画面がどこかわからないから、もう一回見なおす
+                        continue;
                     } else if (keep == null) {
                         log("博士に送る候補（おためし）: " + mon.full() + " " + bars[0] + "/" + bars[1] + "/" + bars[2]);
                         ui(() -> ov.flash("博士に送る候補：" + mon.full()));
