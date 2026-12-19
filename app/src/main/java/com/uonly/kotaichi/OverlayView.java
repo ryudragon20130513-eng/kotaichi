@@ -113,24 +113,21 @@ public class OverlayView extends View {
         c.drawText(autoOn ? "自動中" : "自動", w * 0.72f, hh / 2 + 5 * dp, txt);
         txt.setColor(Color.rgb(255, 140, 150));
         c.drawText("停止", w - 26 * dp, hh / 2 + 5 * dp, txt);
-        if (flashText != null && System.currentTimeMillis() < flashUntil) {
-            // お知らせ（☆つけた とか）
-            txt.setTextAlign(Paint.Align.LEFT); txt.setTextSize(13 * dp); txt.setColor(Color.rgb(255, 224, 102));
-            c.drawText(fit(flashText, w - 20 * dp), 10 * dp, h - 10 * dp, txt);
-            txt.setTextAlign(Paint.Align.CENTER);
-        }
+
 
         float top = hh;
         txt.setTextAlign(Paint.Align.LEFT);
         if (reading) {
             txt.setColor(Color.WHITE); txt.setTextSize(13 * dp);
             c.drawText("読取中…", 12 * dp, top + 22 * dp, txt);
+            drawFlash(c, w, h);
             return;
         }
         if (cells == null) {
             txt.setColor(Color.WHITE); txt.setTextSize(13 * dp);
             String[] ls = message == null ? new String[]{""} : message.split("\n");
             for (int i = 0; i < ls.length; i++) c.drawText(ls[i], 12 * dp, top + 24 * dp + i * 20 * dp, txt);
+            drawFlash(c, w, h);
             return;
         }
         txt.setColor(Color.WHITE); txt.setTextSize(12.5f * dp);
@@ -139,6 +136,14 @@ public class OverlayView extends View {
             txt.setTextSize(10.5f * dp); txt.setColor(Color.rgb(255, 210, 110)); txt.setTextAlign(Paint.Align.RIGHT);
             c.drawText(sub, w - 10 * dp, top + 18 * dp, txt);
             txt.setTextAlign(Paint.Align.LEFT);
+        }
+        if (cells.length == 0) {
+            txt.setTextAlign(Paint.Align.LEFT); txt.setTextSize(15 * dp); txt.setColor(Color.rgb(255, 224, 102));
+            c.drawText("評価をひらくと個体値が出るよ", 10 * dp, top + 52 * dp, txt);
+            txt.setTextSize(11 * dp); txt.setColor(Color.rgb(200, 214, 255));
+            c.drawText("（メニュー → 評価する）", 10 * dp, top + 74 * dp, txt);
+            drawFlash(c, w, h);
+            return;
         }
         float cy0 = top + 26 * dp, cw = w / 3f;
         for (int i = 0; i < 3; i++) {
@@ -169,7 +174,19 @@ public class OverlayView extends View {
             txt.setTextSize(15 * dp); txt.setColor(Color.WHITE);
             c.drawText(ce.cp, mid, cy0 + 64 * dp, txt);
         }
+        drawFlash(c, w, h);
     }
+
+    private void drawFlash(Canvas c, float w, float h) {
+        if (flashText == null || System.currentTimeMillis() >= flashUntil) return;
+        // お知らせ（☆つけた とか）
+        bg2.setColor(Color.argb(240, 40, 30, 10));
+        c.drawRoundRect(new RectF(4 * dp, h - 30 * dp, w - 4 * dp, h - 4 * dp), 8 * dp, 8 * dp, bg2);
+        txt.setTextAlign(Paint.Align.LEFT); txt.setTextSize(13 * dp); txt.setColor(Color.rgb(255, 224, 102));
+        c.drawText(fit(flashText, w - 20 * dp), 10 * dp, h - 12 * dp, txt);
+    }
+
+    private final Paint bg2 = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     private String fit(String s, float max) {
         if (s == null) return "";

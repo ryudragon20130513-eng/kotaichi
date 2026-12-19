@@ -22,6 +22,7 @@ final class Parser {
         int cp = -1, hp = -1, cpBottom = -1;
         List<Integer> mons = new ArrayList<>();
         String rawName = "";
+        boolean nameExact = false;
         String nameText = null;
         List<String> cpFrags = new ArrayList<>();
         int[] nameRect = null;
@@ -117,7 +118,7 @@ final class Parser {
                 if (bestN != null && !tie) { found = calc.byName.get(bestN); score = bestD; }
                 else score = 99;
             }
-            if (found != null && score < bestScore) { bestScore = score; R.mons = new ArrayList<>(found); R.rawName = raw; }
+            if (found != null && score < bestScore) { bestScore = score; R.mons = new ArrayList<>(found); R.rawName = raw; R.nameExact = score == 0; }
         }
         return R;
     }

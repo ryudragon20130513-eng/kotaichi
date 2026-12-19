@@ -23,6 +23,8 @@ public class AutoService extends AccessibilityService {
     @Override public void onDestroy() { inst = null; super.onDestroy(); }
     @Override public boolean onUnbind(android.content.Intent i) { inst = null; return super.onUnbind(i); }
 
+    public void back() { performGlobalAction(GLOBAL_ACTION_BACK); }
+
     public void tap(float x, float y) {
         Path p = new Path();
         p.moveTo(x, y);

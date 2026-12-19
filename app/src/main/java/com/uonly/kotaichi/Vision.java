@@ -108,9 +108,10 @@ final class Vision {
         }
         // ふちを見つける（ぼやけた背景はふちが弱い）
         boolean[] edge = new boolean[w * h];
+        boolean[] hor = new boolean[w * h]; // 横にまっすぐなふち（ほかのアプリの四角いパネルさがし用）
         int xa = (int) (w * 0.12), xb = (int) (w * 0.88);
-        for (int j = 0; j < h; j++) for (int i = xa; i < xb; i++) {
-            double gmax = 0;
+        for (int j = 0; j < h; j++) for (int i = 0; i < w; i++) {
+            double gmax = 0, gyMax = 0, gxMax = 0;
             for (int c = 0; c < 3; c++) {
                 int[] a = ch[c];
                 double gx = (at(a, w, h, i + 1, j - 1) + 2 * at(a, w, h, i + 1, j) + at(a, w, h, i + 1, j + 1))
@@ -118,14 +119,19 @@ final class Vision {
                 double gy = (at(a, w, h, i - 1, j + 1) + 2 * at(a, w, h, i, j + 1) + at(a, w, h, i + 1, j + 1))
                         - (at(a, w, h, i - 1, j - 1) + 2 * at(a, w, h, i, j - 1) + at(a, w, h, i + 1, j - 1));
                 gmax = Math.max(gmax, Math.hypot(gx, gy));
+                gyMax = Math.max(gyMax, Math.abs(gy)); gxMax = Math.max(gxMax, Math.abs(gx));
             }
-            edge[j * w + i] = gmax > 60;
+            if (i >= xa && i < xb) edge[j * w + i] = gmax > 60;
+            hor[j * w + i] = gyMax > 60 && gyMax > 2 * gxMax;
         }
+        boolean[] blocked = rects(hor, w, h);
+        for (int p = 0; p < w * h; p++) if (blocked[p]) edge[p] = false;
         boolean[] m = edge;
         m = dilate(m, w, h, 2); m = dilate(m, w, h, 2);
         m = erode(m, w, h, 2); m = erode(m, w, h, 2);
         m = fillHoles(m, w, h);
         m = erode(m, w, h, 2); m = dilate(m, w, h, 2);
+        for (int p = 0; p < w * h; p++) if (blocked[p]) m[p] = false;
         // まん中にあるいちばん大きいかたまり
         int[] lab = new int[w * h];
         int nl = 0, bestL = -1, bestA = 0;
@@ -180,6 +186,32 @@ final class Vision {
         double[] g = boxResize(sq, s, GRID);
         for (int k = 0; k < GRID * GRID; k++) f[40 + k] = (float) g[k];
         return f;
+    }
+
+    /** 上と下が同じ長さのまっすぐな横線＝四角いパネル。その中を true にする */
+    private static boolean[] rects(boolean[] hor, int w, int h) {
+        java.util.List<int[]> runs = new java.util.ArrayList<>();
+        int minLen = (int) (w * 0.15);
+        for (int j = 0; j < h; j++) {
+            int i = 0;
+            while (i < w) {
+                if (!hor[j * w + i]) { i++; continue; }
+                int s = i;
+                while (i < w && (hor[j * w + i] || (i + 1 < w && hor[j * w + i + 1]))) i++;
+                if (i - s >= minLen) runs.add(new int[]{j, s, i - 1});
+            }
+        }
+        boolean[] out = new boolean[w * h];
+        for (int a = 0; a < runs.size(); a++) for (int b = a + 1; b < runs.size(); b++) {
+            int[] A = runs.get(a), B = runs.get(b);
+            int dy = B[0] - A[0];
+            if (dy < 4 || dy > h * 0.4) continue;
+            if (Math.abs(A[1] - B[1]) > 3 || Math.abs(A[2] - B[2]) > 3) continue;
+            int x0 = Math.max(0, Math.min(A[1], B[1]) - 2), x1 = Math.min(w - 1, Math.max(A[2], B[2]) + 2);
+            int y0 = Math.max(0, A[0] - 2), y1 = Math.min(h - 1, B[0] + 2);
+            for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) out[y * w + x] = true;
+        }
+        return out;
     }
 
     private static int at(int[] a, int w, int h, int x, int y) {

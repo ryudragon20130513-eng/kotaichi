@@ -208,12 +208,14 @@ public class ScanService extends Service {
                 }
                 auto = !auto;
                 ov.setAuto(auto);
-                if (auto) bg.post(() -> { failCount = 0; stallCount = 0; autoBusy = false; afterRead(lastRead); });
+                if (auto) bg.post(() -> { failCount = 0; stallCount = 0; autoBusy = false; autoState = ST_IDLE; afterDetail(lastRead); });
+                else bg.post(() -> { autoState = ST_IDLE; pending = null; });
             }
             @Override public void onSpecies() {
                 if (species.size() > 1) bg.post(() -> {
                     speciesIdx = (speciesIdx + 1) % species.size();
-                    setSpecies(species.get(speciesIdx));
+                    if (exact && lastBars != null) showExact(species.get(speciesIdx));
+                    else showSpeciesOnly();
                 });
             }
             @Override public void onToggle() {
@@ -339,129 +341,204 @@ public class ScanService extends Service {
                 lines.add(new Parser.Line(l.getText(), r.left, r.top, r.right, r.bottom));
             }
         }
+        // 自動：メニューがひらいたら「評価」をおす
+        if (auto && autoState == ST_MENU) {
+            for (Parser.Line ln : lines) {
+                if (ln.text.contains("評価") && ln.cy() > H * 0.3) {
+                    AutoService a = AutoService.inst;
+                    if (a != null) a.tap(ln.cx(), ln.cy());
+                    autoState = ST_APPRAISE;
+                    armTimeout(6000);
+                    return;
+                }
+            }
+            return; // メニューがまだ。時間切れまでまつ
+        }
         Parser.Reading rd = Parser.parse(lines, W, H, calc);
-        List<Calc.Cand> found = new ArrayList<>();
+        List<Integer> sp = determineSpecies(rd, bars != null);
 
         if (bars != null) {
             // 評価画面：バーで個体値がきまる
-            List<Integer> mons = !lastMons.isEmpty() ? lastMons : rd.mons;
-            int cpv = rd.cp > 0 ? rd.cp : lastCp;
-            int hpv = rd.hp > 0 ? rd.hp : -1;
-            if (mons.isEmpty()) { ui(() -> ov.showMessage("個体値は " + bars[0] + "/" + bars[1] + "/" + bars[2] + "\n先にポケモンの画面を見せると名前がわかるよ")); return; }
-            for (int mi : mons) {
-                int lv = cpv > 0 ? calc.levelFor(mi, bars[0], bars[1], bars[2], cpv, hpv) : -1;
-                if (lv >= 0) found.add(new Calc.Cand(mi, bars[0], bars[1], bars[2], lv));
-            }
-            if (found.isEmpty()) for (int mi : mons) found.add(new Calc.Cand(mi, bars[0], bars[1], bars[2], -1));
-            exact = true;
-            species.clear();
-        } else if (rd.hp > 0 && (rd.cp > 0 || !rd.cpFrags.isEmpty())) {
-            // 見た目で決める（そのCPとHPになれるポケモンの中から）
-            boolean cpSure = rd.cp > 0;
-            List<Integer> fe = cpSure ? calc.feasible(rd.cp, rd.hp, 100) : calc.feasibleHp(rd.hp, 100);
-            int ct = Vision.cardTop(px, W, H);
-            // CPがちゃんと読めたらその下から。かくれてたらポケモンが上まであるから画面の上から
-            int y0 = cpSure && rd.cpBottom > 0 ? rd.cpBottom + H / 200 : (int) (H * 0.045);
-            int y1 = ct > 0 ? ct - 16 * W / 1080 : (int) (H * 0.40);
-            float[] f = y1 - y0 > H * 0.08 ? Vision.feature(px, W, H, y0, y1) : null;
-            List<Integer> order = new ArrayList<>();
-            if (f != null) for (Vision.Guess g : vision.rank(f, fe)) order.add(g.mon);
-            if (order.isEmpty()) for (int mi : rd.mons) if (fe.contains(mi)) order.add(mi);
-            if (!order.isEmpty() && !rd.mons.isEmpty()) {
-                // 見た目の上位3つでまよってる時だけ、名前で決める
-                for (int k = 0; k < Math.min(3, order.size()); k++) {
-                    if (rd.mons.contains(order.get(k))) { order.add(0, order.remove(k)); break; }
-                }
-            }
-            species.clear(); cpMap.clear();
-            for (int k = 0; k < order.size() && species.size() < 5 && k < 40; k++) {
-                int mi = order.get(k);
-                List<Integer> cps = new ArrayList<>();
-                if (cpSure) cps.add(rd.cp);
-                else for (int v : calc.cpsFor(mi, rd.hp, 100)) if (Parser.fits(v, rd.cpFrags)) cps.add(v);
-                if (cps.isEmpty() || cps.size() > 6) continue;
-                species.add(mi); cpMap.put(mi, cps);
-            }
+            lastBars = bars;
+            if (!sp.isEmpty()) { species.clear(); species.addAll(sp); speciesIdx = 0; }
+            else if (!lastMons.isEmpty() && species.isEmpty()) species.addAll(lastMons);
+            if (rd.cp > 0) lastCp = rd.cp;
+            if (rd.hp > 0) lastHp = rd.hp;
+            lastFrags = rd.cp > 0 ? new ArrayList<>() : rd.cpFrags;
             if (species.isEmpty()) {
-                String msg = cpSure ? "ポケモンが見えない…\nパネルがかぶってたら動かしてね" : "CPがポケモンにかくれて読めない…";
-                ui(() -> ov.showMessage(msg));
-                lastRead = null;
-                afterRead(null);
+                ui(() -> ov.showMessage("個体値は " + bars[0] + "/" + bars[1] + "/" + bars[2] + "\nポケモンがわからない…"));
                 return;
             }
-            speciesIdx = 0; curHp = rd.hp;
-            lastHp = rd.hp;
-            exact = false;
-            setSpecies(species.get(0));
+            showExact(species.get(speciesIdx));
+            onAppraisal();
+            return;
+        }
+        if (rd.hp > 0 && (rd.cp > 0 || !rd.cpFrags.isEmpty())) {
+            if (sp.isEmpty()) {
+                ui(() -> ov.showMessage("ポケモンがわからない…\nパネルがかぶってたら動かしてね"));
+                lastRead = null; afterDetail(null);
+                return;
+            }
+            species.clear(); species.addAll(sp); speciesIdx = 0;
+            lastMons = new ArrayList<>(Collections.singletonList(sp.get(0)));
+            lastCp = rd.cp; lastHp = rd.hp;
+            lastFrags = rd.cp > 0 ? new ArrayList<>() : rd.cpFrags;
+            lastBars = null; exact = false; cands.clear();
+            showSpeciesOnly();
             lastRead = rd;
-            afterRead(rd);
-            return;
-        } else {
-            String why;
-            if (rd.cp > 0 && rd.hp < 0) why = "HPが読めない…\nパネルがHPにかぶってたら動かしてね";
-            else why = "ポケモンの画面をひらいてね";
-            ui(() -> ov.showMessage(why));
-            lastRead = null;
-            afterRead(null);
+            afterDetail(rd);
             return;
         }
-        sortAndShow(found);
+        String why = rd.cp > 0 && rd.hp < 0 ? "HPが読めない…\nパネルがHPにかぶってたら動かしてね" : "ポケモンの画面をひらいてね";
+        ui(() -> ov.showMessage(why));
+        lastRead = null;
+        afterDetail(null);
     }
 
-    /** このポケモンだとしたときの個体値の候補をだす */
-    private void setSpecies(int mi) {
+    /** どのポケモンか決める。名前がポケモンの名前ならそれ、ニックネームなら見た目で */
+    private List<Integer> determineSpecies(Parser.Reading rd, boolean appraisal) {
+        List<Integer> fe;
+        boolean cpSure = rd.cp > 0;
+        if (rd.hp > 0 && cpSure) fe = calc.feasible(rd.cp, rd.hp, 100);
+        else if (rd.hp > 0) fe = calc.feasibleHp(rd.hp, 100);
+        else { fe = new ArrayList<>(); for (int i = 0; i < calc.mons.length; i++) fe.add(i); }
+        if (!cpSure && rd.hp > 0 && !rd.cpFrags.isEmpty()) {
+            List<Integer> f2 = new ArrayList<>();
+            for (int mi : fe) {
+                int n = 0;
+                for (int v : calc.cpsFor(mi, rd.hp, 100)) if (Parser.fits(v, rd.cpFrags) && ++n > 0) break;
+                if (n > 0) f2.add(mi);
+            }
+            fe = f2;
+        }
+        List<Integer> order = new ArrayList<>();
+        int ct = Vision.cardTop(px, W, H);
+        if (ct > 0) {
+            int y0 = cpSure && rd.cpBottom > 0 ? rd.cpBottom + H / 200 : (int) (H * 0.045);
+            int y1 = ct - 16 * W / 1080;
+            float[] f = y1 - y0 > H * 0.08 ? Vision.feature(px, W, H, y0, y1) : null;
+            if (f != null) for (Vision.Guess g : vision.rank(f, fe)) order.add(g.mon);
+        }
+        // 名前がポケモンの名前そのものなら、それを信じる（すがたちがいは見た目でえらぶ）
+        List<Integer> named = new ArrayList<>();
+        for (int mi : rd.mons) if (fe.contains(mi)) named.add(mi);
+        if (!named.isEmpty() && (rd.nameExact || order.isEmpty())) {
+            List<Integer> out = new ArrayList<>();
+            for (int mi : order) if (named.contains(mi)) out.add(mi);
+            for (int mi : named) if (!out.contains(mi)) out.add(mi);
+            for (int mi : order) if (!out.contains(mi) && out.size() < 5) out.add(mi);
+            return out;
+        }
+        if (!named.isEmpty()) { // 1文字くらいちがう名前：見た目の上位5つにあればそれ
+            for (int k = 0; k < Math.min(5, order.size()); k++)
+                if (named.contains(order.get(k))) { order.add(0, order.remove(k)); break; }
+        }
+        return new ArrayList<>(order.subList(0, Math.min(5, order.size())));
+    }
+
+    /** 評価で個体値がわかったときの表示 */
+    private void showExact(int mi) {
+        int[] b = lastBars;
         lastMons = new ArrayList<>(Collections.singletonList(mi));
-        List<Integer> cps = cpMap.get(mi);
-        List<Calc.Cand> found = new ArrayList<>();
-        if (cps != null) for (int v : cps) found.addAll(calc.search(mi, v, curHp, 100));
-        lastCp = cps != null && cps.size() == 1 ? cps.get(0) : -1;
-        if (found.isEmpty()) {
-            final String nm = calc.mons[mi].full();
-            ui(() -> ov.showMessage(nm + " HP" + curHp + "\n読みまちがいかも…もう一回うつしてみて"));
-            return;
+        Calc.Mon m = calc.mons[mi];
+        int lv = -1;
+        if (lastCp > 0) lv = calc.levelFor(mi, b[0], b[1], b[2], lastCp, lastHp);
+        else if (lastHp > 0) {
+            for (int i = 0; i <= 100 && lv < 0; i++)
+                if (calc.hp(m, b[2], i) == lastHp && (lastFrags.isEmpty() || Parser.fits(calc.cp(m, b[0], b[1], b[2], i), lastFrags))) lv = i;
         }
-        sortAndShow(found);
-    }
-
-    private void sortAndShow(List<Calc.Cand> found) {
-        final int maxIdx = maxIdx(), floor = floor();
-        List<Object[]> scored = new ArrayList<>();
-        for (Calc.Cand c : found) scored.add(new Object[]{c, bestRank(c, maxIdx, floor)});
-        Collections.sort(scored, (a, b) -> Integer.compare((Integer) a[1], (Integer) b[1]));
         cands.clear();
-        for (Object[] o : scored) cands.add((Calc.Cand) o[0]);
-        candIdx = 0;
+        cands.add(new Calc.Cand(mi, b[0], b[1], b[2], lv));
+        candIdx = 0; exact = true;
         showCand();
     }
 
-    private int bestRank(Calc.Cand c, int maxIdx, int floor) {
-        int best = Integer.MAX_VALUE;
-        for (int m : calc.family(c.mon))
-            for (int L = 0; L < 3; L++) {
-                Calc.Result r = calc.eval(m, c.a, c.d, c.h, L, maxIdx, floor);
-                if (r != null && r.rank < best) best = r.rank;
-            }
-        return best;
+    /** 評価をひらく前：ポケモンの名前だけ出す（当てずっぽうの個体値は出さない） */
+    private void showSpeciesOnly() {
+        if (species.isEmpty()) return;
+        Calc.Mon m = calc.mons[species.get(speciesIdx)];
+        String title = m.full() + "  CP" + (lastCp > 0 ? lastCp : "?") + "  HP" + lastHp;
+        String sub = species.size() > 1 ? "ちがう?→名前タップ" : "";
+        ui(() -> ov.showData(title, sub, new OverlayView.Cell[0], 0, 1));
     }
 
     // ================= 自動モード =================
+    private static final int ST_IDLE = 0, ST_MENU = 1, ST_APPRAISE = 2, ST_RETURN = 3;
+    private int autoState = ST_IDLE;
+    private String[] pending = null; // 評価のあとにやること
+    private int[] lastBars = null;
+    private List<String> lastFrags = new ArrayList<>();
+    private long stateToken = 0;
+
     private SharedPreferences prefs() { return getSharedPreferences("kotaichi", MODE_PRIVATE); }
 
-    /** 1ぴき読みおわったら呼ばれる。rd が null なら読めなかった */
-    private void afterRead(Parser.Reading rd) {
+    private void armTimeout(long ms) {
+        final long my = ++stateToken;
+        final int st = autoState;
+        bg.postDelayed(() -> {
+            if (!auto || stateToken != my || autoState != st) return;
+            AutoService a = AutoService.inst;
+            if (st == ST_MENU || st == ST_APPRAISE) {
+                // メニューか評価がひらけなかった → もどって次へ
+                if (a != null) a.back();
+                ui(() -> ov.flash("評価がひらけなかった。次へ"));
+                bg.postDelayed(() -> { autoState = ST_IDLE; if (auto) swipeNext(); }, 900);
+            } else if (st == ST_RETURN) {
+                autoState = ST_IDLE; pending = null; swipeNext();
+            }
+        }, ms);
+    }
+
+    /** ポケモンの画面を読みおわったとき。rd が null なら読めなかった */
+    private void afterDetail(Parser.Reading rd) {
         if (!auto || autoBusy) return;
         AutoService a = AutoService.inst;
         if (a == null) { auto = false; ui(() -> ov.setAuto(false)); return; }
-        if (rd == null || cands.isEmpty()) {
+        if (autoState == ST_MENU || autoState == ST_APPRAISE) return; // ひらくのをまってる
+        if (rd == null) {
             failCount++;
-            if (failCount >= 3) { failCount = 0; stallCount++; if (stallCount > 5) { stopAuto("読めないのがつづいたから止めたよ"); return; } swipeNext(); }
+            if (failCount >= 3) { failCount = 0; stallCount++; autoState = ST_IDLE; if (stallCount > 5) { stopAuto("読めないのがつづいたから止めたよ"); return; } swipeNext(); }
             return;
         }
         failCount = 0; stallCount = 0;
+        if (autoState == ST_RETURN) {
+            // 評価から帰ってきた → ☆と名前をやって次へ
+            ++stateToken;
+            autoState = ST_IDLE;
+            doActions(rd, pending);
+            pending = null;
+            return;
+        }
+        // 新しいポケモン → メニューから評価をひらく
         autoBusy = true;
-        final int thr = prefs().getInt("thr", 100), act = prefs().getInt("act", 0);
-        final String[] tag = judge(thr);  // {リーグ, ラベル, 名前用の文字} か null
-        long t = 500;
+        bg.postDelayed(() -> {
+            autoBusy = false;
+            if (!auto) return;
+            a.tap(W * 0.861f, H * 0.940f);
+            autoState = ST_MENU;
+            armTimeout(4000);
+        }, 400);
+    }
+
+    /** 評価画面を読みおわったとき */
+    private void onAppraisal() {
+        if (!auto) return;
+        AutoService a = AutoService.inst;
+        if (a == null) return;
+        ++stateToken;
+        pending = judge(prefs().getInt("thr", 100));
+        final String msg = pending != null ? pending[1] : "条件に入ってない";
+        ui(() -> ov.flash(msg));
+        autoState = ST_RETURN;
+        bg.postDelayed(() -> { if (auto) { a.back(); armTimeout(4000); } }, 700);
+    }
+
+    private void doActions(Parser.Reading rd, String[] tag) {
+        AutoService a = AutoService.inst;
+        if (a == null) return;
+        autoBusy = true;
+        final int act = prefs().getInt("act", 0);
+        long t = 400;
         if (tag != null && (act == 0 || act == 2)) {
             final float sx = prefs().getFloat("starX", 0.903f) * W, sy = prefs().getFloat("starY", 0.077f) * H;
             bg.postDelayed(() -> {
@@ -470,7 +547,8 @@ public class ScanService extends Service {
             }, t);
             t += 900;
         }
-        if (tag != null && (act == 1 || act == 2) && rd.nameRect != null && isPlainName(rd.nameText, calc.mons[cands.get(0).mon].name)) {
+        if (tag != null && (act == 1 || act == 2) && rd.nameRect != null && !cands.isEmpty()
+                && isPlainName(rd.nameText, calc.mons[cands.get(0).mon].name)) {
             final int[] nr = rd.nameRect;
             final String newName = makeName(calc.mons[cands.get(0).mon].name, tag[2]);
             bg.postDelayed(() -> { if (auto) a.tap((nr[0] + nr[2]) / 2f, (nr[1] + nr[3]) / 2f); }, t);
@@ -482,17 +560,18 @@ public class ScanService extends Service {
             }, t);
             t += 1700;
         }
-        bg.postDelayed(() -> { if (auto) swipeNext(); autoBusy = false; }, t);
+        bg.postDelayed(() -> { autoBusy = false; if (auto) swipeNext(); }, t);
     }
 
     private void swipeNext() {
         AutoService a = AutoService.inst;
         if (a == null) return;
+        autoState = ST_IDLE;
         a.swipe(W * 0.85f, H * 0.28f, W * 0.15f, H * 0.28f, 260);
         swipeAt = System.currentTimeMillis();
         final long my = swipeAt;
         bg.postDelayed(() -> {
-            if (!auto || swipeAt != my) return;
+            if (!auto || swipeAt != my || autoState != ST_IDLE) return;
             if (lastProcessAt < my) { // 画面が変わらない＝最後まで行ったかも
                 stallCount++;
                 if (stallCount >= 3) stopAuto("最後まで見たかも。自動を止めたよ");
@@ -502,7 +581,7 @@ public class ScanService extends Service {
     }
 
     private void stopAuto(String msg) {
-        auto = false; autoBusy = false;
+        auto = false; autoBusy = false; autoState = ST_IDLE; pending = null;
         ui(() -> { ov.setAuto(false); ov.flash(msg); });
     }
 
@@ -643,7 +722,7 @@ public class ScanService extends Service {
         int cpNow = c.lvIdx >= 0 ? calc.cp(me, c.a, c.d, c.h, c.lvIdx) : lastCp;
         String title = me.full() + "  " + c.a + "/" + c.d + "/" + c.h + "  CP" + cpNow
                 + (c.lvIdx >= 0 ? "  PL" + lvText(c.lv()) : "");
-        String sub = exact ? "評価で決定" : (species.size() > 1 ? "ちがう?→名前タップ" : "");
+        String sub = species.size() > 1 ? "ちがう?→名前タップ" : "評価で決定";
         final int idx = candIdx, n = cands.size();
         ui(() -> ov.showData(title, sub, cells, idx, exact && n == 1 ? 1 : n));
     }
