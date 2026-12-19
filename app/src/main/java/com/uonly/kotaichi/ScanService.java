@@ -29,6 +29,7 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.util.DisplayMetrics;
 import android.view.Gravity;
+import android.view.View;
 import android.view.WindowManager;
 import android.widget.Toast;
 
@@ -52,6 +53,7 @@ import java.util.concurrent.Executor;
 public class ScanService extends Service {
 
     public static final String ACTION_STOP = "com.uonly.kotaichi.STOP";
+    public static final String ACTION_CALIB = "com.uonly.kotaichi.CALIB";
     public static volatile boolean running = false;
 
     private MediaProjection projection;
@@ -82,6 +84,13 @@ public class ScanService extends Service {
     private final List<Integer> species = new ArrayList<>();
     private int speciesIdx = 0, curCp = -1, curHp = -1;
 
+    // 自動モード
+    private volatile boolean auto = false;
+    private boolean autoBusy = false;
+    private int failCount = 0, stallCount = 0;
+    private long lastProcessAt = 0, swipeAt = 0;
+    private Parser.Reading lastRead = null;
+
     // 個体値の候補
     private final List<Calc.Cand> cands = new ArrayList<>();
     private boolean exact = false;
@@ -93,6 +102,7 @@ public class ScanService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent == null || ACTION_STOP.equals(intent.getAction())) { stopSelf(); return START_NOT_STICKY; }
+        if (ACTION_CALIB.equals(intent.getAction())) { if (ov != null) showCalib(); return START_NOT_STICKY; }
         startAsForeground();
         if (projection != null) return START_NOT_STICKY;
         int code = intent.getIntExtra("code", 0);
@@ -190,6 +200,15 @@ public class ScanService extends Service {
             @Override public void onPrev() { if (!cands.isEmpty()) { candIdx = (candIdx - 1 + cands.size()) % cands.size(); bg.post(() -> showCand()); } }
             @Override public void onNext() { if (!cands.isEmpty()) { candIdx = (candIdx + 1) % cands.size(); bg.post(() -> showCand()); } }
             @Override public void onStop() { stopSelf(); }
+            @Override public void onAuto() {
+                if (AutoService.inst == null) {
+                    Toast.makeText(ScanService.this, "先にアプリで「自動操作の許可」をオンにしてね", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                auto = !auto;
+                ov.setAuto(auto);
+                if (auto) bg.post(() -> { failCount = 0; stallCount = 0; autoBusy = false; afterRead(lastRead); });
+            }
             @Override public void onSpecies() {
                 if (species.size() > 1) bg.post(() -> {
                     speciesIdx = (speciesIdx + 1) % species.size();
@@ -294,6 +313,7 @@ public class ScanService extends Service {
     }
 
     private void process(Bitmap bmp, int[] m) {
+        lastProcessAt = System.currentTimeMillis();
         if (px == null || px.length != W * H) px = new int[W * H];
         bmp.getPixels(px, 0, W, 0, 0, W, H);
         final int[] bars = Bars.read(px, W, H, m);
@@ -347,6 +367,8 @@ public class ScanService extends Service {
                 for (int mi : rd.mons) if (fe.contains(mi)) order.add(mi);
                 if (order.isEmpty()) {
                     ui(() -> ov.showMessage("ポケモンが見えない…\nパネルがかぶってたら動かしてね"));
+                    lastRead = null;
+                    afterRead(null);
                     return;
                 }
             } else if (!rd.mons.isEmpty()) {
@@ -361,12 +383,16 @@ public class ScanService extends Service {
             lastCp = rd.cp; lastHp = rd.hp;
             exact = false;
             setSpecies(species.get(0));
+            lastRead = rd;
+            afterRead(rd);
             return;
         } else {
             String why;
             if (rd.cp > 0 && rd.hp < 0) why = "HPが読めない…\nパネルがHPにかぶってたら動かしてね";
             else why = "ポケモンの画面をひらいてね";
             ui(() -> ov.showMessage(why));
+            lastRead = null;
+            afterRead(null);
             return;
         }
         sortAndShow(found);
@@ -403,6 +429,169 @@ public class ScanService extends Service {
                 if (r != null && r.rank < best) best = r.rank;
             }
         return best;
+    }
+
+    // ================= 自動モード =================
+    private SharedPreferences prefs() { return getSharedPreferences("kotaichi", MODE_PRIVATE); }
+
+    /** 1ぴき読みおわったら呼ばれる。rd が null なら読めなかった */
+    private void afterRead(Parser.Reading rd) {
+        if (!auto || autoBusy) return;
+        AutoService a = AutoService.inst;
+        if (a == null) { auto = false; ui(() -> ov.setAuto(false)); return; }
+        if (rd == null || cands.isEmpty()) {
+            failCount++;
+            if (failCount >= 3) { failCount = 0; stallCount++; if (stallCount > 5) { stopAuto("読めないのがつづいたから止めたよ"); return; } swipeNext(); }
+            return;
+        }
+        failCount = 0; stallCount = 0;
+        autoBusy = true;
+        final int thr = prefs().getInt("thr", 100), act = prefs().getInt("act", 0);
+        final String[] tag = judge(thr);  // {リーグ, ラベル, 名前用の文字} か null
+        long t = 500;
+        if (tag != null && (act == 0 || act == 2)) {
+            final float sx = prefs().getFloat("starX", 0.093f) * W, sy = prefs().getFloat("starY", 0.105f) * H;
+            bg.postDelayed(() -> {
+                if (!auto) return;
+                if (!starFilled((int) sx, (int) sy)) { a.tap(sx, sy); ui(() -> ov.flash("☆つけた " + tag[1])); }
+            }, t);
+            t += 900;
+        }
+        if (tag != null && (act == 1 || act == 2) && rd.nameRect != null && !hasTag(rd.nameText)) {
+            final int[] nr = rd.nameRect;
+            final String newName = makeName(calc.mons[cands.get(0).mon].name, tag[2]);
+            bg.postDelayed(() -> { if (auto) a.tap((nr[0] + nr[2]) / 2f, (nr[1] + nr[3]) / 2f); }, t);
+            t += 1300;
+            bg.postDelayed(() -> {
+                if (!auto) return;
+                boolean ok = a.typeAndOk(newName);
+                ui(() -> ov.flash(ok ? "名前→" + newName : "名前を入れれなかった"));
+            }, t);
+            t += 1700;
+        }
+        bg.postDelayed(() -> { if (auto) swipeNext(); autoBusy = false; }, t);
+    }
+
+    private void swipeNext() {
+        AutoService a = AutoService.inst;
+        if (a == null) return;
+        a.swipe(W * 0.85f, H * 0.28f, W * 0.15f, H * 0.28f, 260);
+        swipeAt = System.currentTimeMillis();
+        final long my = swipeAt;
+        bg.postDelayed(() -> {
+            if (!auto || swipeAt != my) return;
+            if (lastProcessAt < my) { // 画面が変わらない＝最後まで行ったかも
+                stallCount++;
+                if (stallCount >= 3) stopAuto("最後まで見たかも。自動を止めたよ");
+                else swipeNext();
+            }
+        }, 5000);
+    }
+
+    private void stopAuto(String msg) {
+        auto = false; autoBusy = false;
+        ui(() -> { ov.setAuto(false); ov.flash(msg); });
+    }
+
+    /** 候補ぜんぶで一番わるい順位でも thr 以内のリーグをえらぶ */
+    private String[] judge(int thr) {
+        int maxIdx = maxIdx(), floor = floor();
+        String[] best = null; int bestWorst = Integer.MAX_VALUE;
+        Calc.Cand c0 = cands.get(0);
+        for (int m : calc.family(c0.mon)) for (int L = 0; L < 3; L++) {
+            int lo = Integer.MAX_VALUE, hi = 0; boolean ok = true;
+            for (Calc.Cand c : cands) {
+                Calc.Result r = calc.eval(m, c.a, c.d, c.h, L, maxIdx, floor);
+                if (r == null) { ok = false; break; }
+                lo = Math.min(lo, r.rank); hi = Math.max(hi, r.rank);
+            }
+            if (!ok || hi > thr || hi >= bestWorst) continue;
+            bestWorst = hi;
+            String lg = Calc.LEAGUE[L];
+            String label = lo == hi ? lg + lo + "位" : lg + lo + "-" + hi;
+            best = new String[]{lg, calc.mons[m].name + " " + label, label};
+        }
+        return best;
+    }
+
+    private static boolean hasTag(String name) {
+        return name != null && (name.contains("位") || name.matches(".*(SL|HL|LC)\\d.*"));
+    }
+
+    /** ポケGOの名前は12文字まで */
+    private static String makeName(String base, String label) {
+        int room = 12 - label.length();
+        if (room < 0) return label.substring(0, 12);
+        if (base.length() > room) base = base.substring(0, room);
+        return base + label;
+    }
+
+    private boolean starFilled(int x, int y) {
+        if (px == null) return false;
+        int yellow = 0, r = Math.max(8, W / 70);
+        for (int dy = -r; dy <= r; dy += 2) for (int dx = -r; dx <= r; dx += 2) {
+            int xx = x + dx, yy = y + dy;
+            if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
+            int p = px[yy * W + xx];
+            int R = (p >> 16) & 255, G = (p >> 8) & 255, B = p & 255;
+            if (R > 200 && G > 160 && B < 110) yellow++;
+        }
+        return yellow > 8;
+    }
+
+    // ---- ☆の位置あわせ ----
+    private View calibView;
+    private WindowManager.LayoutParams calibLp;
+
+    private void showCalib() {
+        if (calibView != null) return;
+        final float d = getResources().getDisplayMetrics().density;
+        final int size = (int) (120 * d);
+        calibView = new View(this) {
+            final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            @Override protected void onDraw(Canvas c) {
+                float cx = getWidth() / 2f, cy = 30 * d;
+                p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3 * d); p.setColor(Color.rgb(255, 80, 120));
+                c.drawCircle(cx, cy, 22 * d, p);
+                c.drawLine(cx - 30 * d, cy, cx + 30 * d, cy, p);
+                c.drawLine(cx, cy - 30 * d, cx, cy + 30 * d, p);
+                p.setStyle(Paint.Style.FILL); p.setColor(Color.argb(235, 16, 30, 62));
+                c.drawRoundRect(0, 66 * d, getWidth(), getHeight(), 10 * d, 10 * d, p);
+                p.setColor(Color.WHITE); p.setTextSize(11 * d); p.setTextAlign(Paint.Align.CENTER);
+                c.drawText("☆にあわせて", cx, 84 * d, p);
+                p.setColor(Color.rgb(79, 209, 165)); p.setTextSize(15 * d);
+                c.drawText("ここをタップ", cx, 108 * d, p);
+            }
+            float lx, ly, sx, sy; boolean drag;
+            @Override public boolean onTouchEvent(android.view.MotionEvent e) {
+                switch (e.getActionMasked()) {
+                    case android.view.MotionEvent.ACTION_DOWN: lx = sx = e.getRawX(); ly = sy = e.getRawY(); drag = false; return true;
+                    case android.view.MotionEvent.ACTION_MOVE:
+                        if (Math.abs(e.getRawX() - sx) + Math.abs(e.getRawY() - sy) > 12 * d) drag = true;
+                        if (drag) { calibLp.x += (int) (e.getRawX() - lx); calibLp.y += (int) (e.getRawY() - ly); lx = e.getRawX(); ly = e.getRawY(); wm.updateViewLayout(this, calibLp); }
+                        return true;
+                    case android.view.MotionEvent.ACTION_UP:
+                        if (!drag && e.getY() > 66 * d) {
+                            int[] loc = new int[2]; getLocationOnScreen(loc);
+                            float cx = loc[0] + getWidth() / 2f, cy = loc[1] + 30 * d;
+                            prefs().edit().putFloat("starX", cx / W).putFloat("starY", cy / H).apply();
+                            Toast.makeText(ScanService.this, "☆の位置をおぼえたよ", Toast.LENGTH_SHORT).show();
+                            try { wm.removeView(this); } catch (Exception ignored) { }
+                            calibView = null;
+                        }
+                        return true;
+                }
+                return super.onTouchEvent(e);
+            }
+        };
+        calibLp = new WindowManager.LayoutParams(size, (int) (120 * d),
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT);
+        calibLp.gravity = Gravity.TOP | Gravity.LEFT;
+        calibLp.x = (int) (prefs().getFloat("starX", 0.093f) * W - size / 2f);
+        calibLp.y = (int) (prefs().getFloat("starY", 0.105f) * H - 30 * d);
+        wm.addView(calibView, calibLp);
     }
 
     /** 今えらんでる候補をパネルにだす（bgスレッドで） */
@@ -450,7 +639,9 @@ public class ScanService extends Service {
     public void onDestroy() {
         stopped = true;
         running = false;
+        auto = false;
         try { if (ov != null) wm.removeView(ov); } catch (Exception ignored) { }
+        try { if (calibView != null) wm.removeView(calibView); } catch (Exception ignored) { }
         ov = null;
         try { if (display != null) display.release(); } catch (Exception ignored) { }
         try { if (projection != null) projection.stop(); } catch (Exception ignored) { }

@@ -23,8 +23,8 @@ import android.widget.Toast;
 public class MainActivity extends Activity {
 
     private static final int REQ_CAPTURE = 10;
-    private Button overlayBtn, notifBtn, startBtn;
-    private LinearLayout lvRow, floorRow;
+    private Button overlayBtn, notifBtn, startBtn, a11yBtn;
+    private LinearLayout lvRow, floorRow, thrRow, actRow;
     private float dp;
 
     @Override
@@ -70,6 +70,27 @@ public class MainActivity extends Activity {
         col.addView(floorRow);
         col.addView(space(16));
 
+        col.addView(text("自動モード（パネルの「自動」をおすと動く）", 13, true, Color.rgb(147, 166, 212)));
+        a11yBtn = button("③ 自動操作の許可", v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)), false);
+        col.addView(a11yBtn);
+        col.addView(text("「インストールしたアプリ」→「こたいちチェッカー（自動）」をオン。オンにできないときは、アプリ情報の右上︙から「制限付き設定を許可」してからやってね", 12, false, Color.rgb(147, 166, 212)));
+        col.addView(button("☆の位置をあわせる（ポケGOの上でやる）", v -> {
+            if (!ScanService.running) { Toast.makeText(this, "先にスタートしてね", Toast.LENGTH_LONG).show(); return; }
+            startService(new Intent(this, ScanService.class).setAction(ScanService.ACTION_CALIB));
+            Toast.makeText(this, "ポケGOでポケモンの画面をひらいて、赤い丸を☆にあわせてね", Toast.LENGTH_LONG).show();
+            moveTaskToBack(true);
+        }, false));
+        col.addView(text("何位以内なら", 13, false, Color.WHITE));
+        thrRow = row();
+        col.addView(thrRow);
+        col.addView(text("やること", 13, false, Color.WHITE));
+        actRow = row();
+        col.addView(actRow);
+        col.addView(text("※個体値の候補がいくつかあるときは、候補ぜんぶで一番わるい順位でも入ってるときだけやるよ（まちがって☆つけないように）\n" +
+                "※名前は「カチコールSL12位」みたいになる（候補が何こかあると「SL12-80」）。もう順位がついてる名前は変えない\n" +
+                "※自動でタップするアプリはポケGOのルールではダメって言われてるから、使うときは自分で決めてね", 12, false, Color.rgb(255, 210, 110)));
+        col.addView(space(16));
+
         col.addView(text("つかいかた", 13, true, Color.rgb(147, 166, 212)));
         col.addView(text(
                 "1. スタートをおして「画面全体」をえらぶ\n" +
@@ -95,6 +116,7 @@ public class MainActivity extends Activity {
         boolean nt = Build.VERSION.SDK_INT < 33 || checkSelfPermission("android.permission.POST_NOTIFICATIONS") == PackageManager.PERMISSION_GRANTED;
         notifBtn.setText((nt ? "✓ " : "") + "② 通知の許可");
         notifBtn.setVisibility(Build.VERSION.SDK_INT >= 33 ? View.VISIBLE : View.GONE);
+        a11yBtn.setText((AutoService.inst != null ? "✓ " : "") + "③ 自動操作の許可");
         startBtn.setText(ScanService.running ? "動いてるよ（もう一回おすとやりなおし）" : "スタート");
     }
 
@@ -127,6 +149,8 @@ public class MainActivity extends Activity {
         SharedPreferences sp = getSharedPreferences("kotaichi", MODE_PRIVATE);
         chips(lvRow, new int[]{78, 98, 100}, new String[]{"Lv40", "Lv50", "Lv51"}, "maxIdx", sp.getInt("maxIdx", 98));
         chips(floorRow, new int[]{0, 1, 5, 10, 12}, new String[]{"0", "1 交換", "5 親友", "10 レイド", "12 キラ"}, "floor", sp.getInt("floor", 0));
+        chips(thrRow, new int[]{10, 50, 100, 300}, new String[]{"10位", "50位", "100位", "300位"}, "thr", sp.getInt("thr", 100));
+        chips(actRow, new int[]{0, 1, 2}, new String[]{"☆をつける", "名前に順位", "りょうほう"}, "act", sp.getInt("act", 0));
     }
 
     private void chips(LinearLayout row, int[] vals, String[] labels, String key, int cur) {

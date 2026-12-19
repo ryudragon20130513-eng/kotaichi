@@ -22,6 +22,8 @@ final class Parser {
         int cp = -1, hp = -1, cpBottom = -1;
         List<Integer> mons = new ArrayList<>();
         String rawName = "";
+        String nameText = null;
+        int[] nameRect = null;
         boolean ok() { return cp > 0 && hp > 0; }
     }
 
@@ -60,6 +62,15 @@ final class Parser {
                 if (b >= 10 && b <= 999 && a <= b) {
                     if (R.hp < 0 || t.contains("HP")) { R.hp = b; hpY = ln.cy(); }
                 }
+            }
+        }
+        // ---- 名前の場所（ニックネームでも。名前を変えるときタップする）----
+        if (hpY > 0) {
+            int bestHg = 0;
+            for (Line ln : lines) {
+                if (ln.cy() >= hpY || ln.cy() < hpY - H * 0.10) continue;
+                if (ln.text.trim().isEmpty() || ln.text.matches(".*\\d+\\s*/\\s*\\d+.*")) continue;
+                if (ln.hgt() > bestHg) { bestHg = ln.hgt(); R.nameText = ln.text.trim(); R.nameRect = new int[]{ln.l, ln.t, ln.r, ln.b}; }
             }
         }
         // ---- 名前（HPのすぐ上の大きい文字）----

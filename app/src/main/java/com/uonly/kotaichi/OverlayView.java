@@ -20,6 +20,7 @@ public class OverlayView extends View {
         void onStop();
         void onToggle();
         void onSpecies();
+        void onAuto();
     }
 
     public static final class Cell { public String name = "", league = "", rank = "", cp = ""; public int rankNum; }
@@ -36,6 +37,9 @@ public class OverlayView extends View {
     private Cell[] cells = null;
     private int candIndex = 0, candCount = 0;
     private boolean reading = false;
+    private boolean autoOn = false;
+    private String flashText = null;
+    private long flashUntil = 0;
 
     public OverlayView(Context c) {
         super(c);
@@ -56,6 +60,13 @@ public class OverlayView extends View {
 
     public void showMessage(String msg) {
         message = msg; cells = null; reading = false; candCount = 0; invalidate();
+    }
+
+    public void setAuto(boolean on) { autoOn = on; invalidate(); }
+
+    public void flash(String s) {
+        flashText = s; flashUntil = System.currentTimeMillis() + 2500; invalidate();
+        postDelayed(() -> invalidate(), 2600);
     }
 
     public void showReading() { reading = true; invalidate(); }
@@ -91,12 +102,23 @@ public class OverlayView extends View {
         c.drawText("≡ IV", 12 * dp, hh / 2 + 5 * dp, txt);
         txt.setTextAlign(Paint.Align.CENTER);
         if (candCount > 1) {
-            c.drawText("◀", w * 0.36f, hh / 2 + 5 * dp, txt);
-            c.drawText((candIndex + 1) + "/" + candCount, w * 0.5f, hh / 2 + 5 * dp, txt);
-            c.drawText("▶", w * 0.64f, hh / 2 + 5 * dp, txt);
+            c.drawText("◀", w * 0.29f, hh / 2 + 5 * dp, txt);
+            c.drawText((candIndex + 1) + "/" + candCount, w * 0.42f, hh / 2 + 5 * dp, txt);
+            c.drawText("▶", w * 0.55f, hh / 2 + 5 * dp, txt);
         }
+        // 自動ボタン
+        tag.setColor(autoOn ? Color.rgb(79, 209, 165) : Color.rgb(48, 70, 122));
+        c.drawRoundRect(new RectF(w * 0.64f, 5 * dp, w * 0.80f, hh - 5 * dp), 8 * dp, 8 * dp, tag);
+        txt.setColor(autoOn ? Color.rgb(6, 40, 28) : Color.WHITE);
+        c.drawText(autoOn ? "自動中" : "自動", w * 0.72f, hh / 2 + 5 * dp, txt);
         txt.setColor(Color.rgb(255, 140, 150));
-        c.drawText("停止", w - 30 * dp, hh / 2 + 5 * dp, txt);
+        c.drawText("停止", w - 26 * dp, hh / 2 + 5 * dp, txt);
+        if (flashText != null && System.currentTimeMillis() < flashUntil) {
+            // お知らせ（☆つけた とか）
+            txt.setTextAlign(Paint.Align.LEFT); txt.setTextSize(13 * dp); txt.setColor(Color.rgb(255, 224, 102));
+            c.drawText(fit(flashText, w - 20 * dp), 10 * dp, h - 10 * dp, txt);
+            txt.setTextAlign(Paint.Align.CENTER);
+        }
 
         float top = hh;
         txt.setTextAlign(Paint.Align.LEFT);
@@ -190,9 +212,10 @@ public class OverlayView extends View {
         if (collapsed) { listener.onToggle(); return; }
         float w = getWidth();
         if (y > 30 * dp) { if (cells != null && y < 52 * dp) listener.onSpecies(); return; }
-        if (x < w * 0.25f) listener.onToggle();
-        else if (x > w - 60 * dp) listener.onStop();
-        else if (candCount > 1 && x < w * 0.5f) listener.onPrev();
+        if (x < w * 0.20f) listener.onToggle();
+        else if (x > w * 0.82f) listener.onStop();
+        else if (x >= w * 0.62f) listener.onAuto();
+        else if (candCount > 1 && x < w * 0.42f) listener.onPrev();
         else if (candCount > 1) listener.onNext();
     }
 }
