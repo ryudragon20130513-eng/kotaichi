@@ -557,7 +557,7 @@ public class ScanService extends Service {
                 } else calm = 0;
                 prev = s; last = f;
             }
-            Thread.sleep(110);
+            Thread.sleep(65);
         }
         return last;
     }
@@ -612,6 +612,8 @@ public class ScanService extends Service {
         });
     }
 
+    private static final float OCR_SCALE = 0.75f; // 小さくして読む（はやい）
+
     private Parser.Reading ocrTop(Frame f) throws Exception {
         Bitmap top = Bitmap.createBitmap(f.bmp, 0, 0, W, (int) (H * 0.56f));
         int[] m = mask;
@@ -621,25 +623,33 @@ public class ScanService extends Service {
             Paint p = new Paint(); p.setColor(Color.BLACK);
             c.drawRect(new Rect(m[0], m[1], m[2], m[3]), p);
         }
-        Text text = Tasks.await(recognizer.process(InputImage.fromBitmap(top, 0)));
+        Bitmap small = Bitmap.createScaledBitmap(top, (int) (top.getWidth() * OCR_SCALE), (int) (top.getHeight() * OCR_SCALE), true);
+        Text text = Tasks.await(recognizer.process(InputImage.fromBitmap(small, 0)));
         List<Parser.Line> lines = new ArrayList<>();
+        float k = 1 / OCR_SCALE;
         for (Text.TextBlock b : text.getTextBlocks())
             for (Text.Line l : b.getLines()) {
                 Rect r = l.getBoundingBox();
-                if (r != null) lines.add(new Parser.Line(l.getText(), r.left, r.top, r.right, r.bottom));
+                if (r != null) lines.add(new Parser.Line(l.getText(), (int) (r.left * k), (int) (r.top * k), (int) (r.right * k), (int) (r.bottom * k)));
             }
         return Parser.parse(lines, W, H, calc);
     }
 
     private void runLoop() throws Exception {
         AutoService a = AutoService.inst;
-        int noChange = 0, fails = 0;
+        int noChange = 0, fails = 0, rereads = 0, stuck = 0;
         log("自動スタート");
         while (auto) {
             a = AutoService.inst;
             if (a == null) { log("自動操作の許可がない"); return; }
+            if (++stuck > 4) { // 同じところで何回もまわってる → 自分でなおす
+                log("止まってるっぽい → 評価をひらきなおす");
+                ui(() -> ov.flash("止まってたから直してる…"));
+                recover(a);
+                stuck = 0; rereads = 0;
+            }
             // 1) 画面が止まってから、評価画面か見る
-            Frame st = waitSettled(0, 2500);
+            Frame st = waitSettled(0, 1800);
             int[] bs = st != null ? Bars.read(st.px, W, H, mask) : null;
             Object[] fb = bs != null ? new Object[]{st, bs} : null;
             if (fb == null) {
@@ -651,7 +661,7 @@ public class ScanService extends Service {
                     if (++fails >= 3) { stopAuto("評価がひらけないから止めたよ"); return; }
                     continue;
                 }
-                st = waitSettled(150, 2000);
+                st = waitSettled(100, 1800);
                 bs = st != null ? Bars.read(st.px, W, H, mask) : null;
                 if (bs == null) { log("バーが読めなかった"); continue; }
                 fb = new Object[]{st, bs};
@@ -664,10 +674,14 @@ public class ScanService extends Service {
             {   // 読んでるあいだに画面が変わってないか確かめる（ずれ防止）
                 Frame chk = grabFrame();
                 int[] b2 = chk != null ? Bars.read(chk.px, W, H, mask) : null;
-                if (chk == null || b2 == null || !java.util.Arrays.equals(b2, bars) || sigDiff(topSig(chk), topSig(f)) > 4) {
+                boolean same = chk != null && b2 != null && java.util.Arrays.equals(b2, bars)
+                        && sigDiff(signature(chk.bmp, mask), signature(f.bmp, mask)) <= 3;
+                if (!same && rereads < 2) {
+                    rereads++;
                     log("読んでるあいだに画面が変わった → 読みなおし");
                     continue;
                 }
+                rereads = 0;
             }
             List<Integer> sp = determineSpecies(rd, true);
             if (sp.isEmpty() || rd.hp <= 0) {
@@ -693,21 +707,47 @@ public class ScanService extends Service {
                 }
             }
             // 3) 評価画面のまま横にスワイプして次のポケモン
-            Frame before = grabFrame();
-            int[] s0 = before != null ? topSig(before) : null;
-            a.swipe(W * 0.85f, H * SWIPE_Y, W * 0.15f, H * SWIPE_Y, 200);
-            boolean moved = false;
-            long end = System.currentTimeMillis() + 1500;
-            Thread.sleep(250);
-            while (System.currentTimeMillis() < end && auto) {
-                Frame g = grabFrame();
-                if (g != null && s0 != null && sigDiff(topSig(g), s0) > 8) { moved = true; break; }
-                Thread.sleep(60);
-            }
+            stuck = 0;
+            boolean moved = swipeAndWait(a, SWIPE_Y);
+            if (!moved) moved = swipeAndWait(a, 0.22f);       // うまくいかなかったら高さをかえてもう1回
+            if (!moved) { recover(a); moved = swipeAndWait(a, 0.34f); }
             if (!moved) {
                 if (++noChange >= 2) { stopAuto("最後まで見たかも。自動を止めたよ"); return; }
             } else noChange = 0;
             // 次のループのはじめで画面が止まるまでまつ
+        }
+    }
+
+    /** スワイプして、画面が次のポケモンに変わったら true */
+    private boolean swipeAndWait(AutoService a, float y) throws InterruptedException {
+        Frame before = grabFrame();
+        int[] s0 = before != null ? signature(before.bmp, mask) : null;
+        a.swipe(W * 0.85f, H * y, W * 0.15f, H * y, 180);
+        long end = System.currentTimeMillis() + 1300;
+        Thread.sleep(120);
+        while (System.currentTimeMillis() < end && auto) {
+            Frame g = grabFrame();
+            if (g != null && s0 != null) {
+                int[] s = signature(g.bmp, mask);
+                if (sigDiff(s, s0) > 6 || bigCells(s, s0) > 3) return true;
+            }
+            Thread.sleep(50);
+        }
+        log("スワイプで変わらなかった（高さ" + y + "）");
+        return false;
+    }
+
+    /** バグったとき：評価をとじて、もう一回ひらく */
+    private void recover(AutoService a) throws InterruptedException {
+        tapThrough(LEADER_X * W, LEADER_Y * H);
+        Thread.sleep(500);
+        tapThrough(MEDAL_X * W, MEDAL_Y * H);
+        if (waitBars(2500) == null) {
+            // それでもダメ：戻るをおしてからメダル
+            a.back();
+            Thread.sleep(600);
+            tapThrough(MEDAL_X * W, MEDAL_Y * H);
+            waitBars(2500);
         }
     }
 
