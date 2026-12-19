@@ -517,7 +517,8 @@ public class ScanService extends Service {
         if (menu != null) { hideMenu(); return; }
         menu = new MenuView(this);
         boolean battleMode = prefs().getInt("panelMode", 0) == 1;
-        menu.current = auto ? (prefs().getInt("autoMode", 0) == 1 ? 1 : 0) : -1;
+        int am = prefs().getInt("autoMode", 0);
+        menu.current = auto ? (am == 1 ? 1 : am == 2 ? 2 : 0) : -1;
         WindowManager.LayoutParams mlp = new WindowManager.LayoutParams(menu.wantWidth(), menu.wantHeight(),
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
@@ -526,7 +527,7 @@ public class ScanService extends Service {
         mlp.gravity = Gravity.TOP | Gravity.LEFT;
         mlp.x = W - mlp.width - (int) (8 * getResources().getDisplayMetrics().density);
         mlp.y = Math.max(0, lp.y - mlp.height - (int) (6 * getResources().getDisplayMetrics().density));
-        menu.setListener(i -> { hideMenu(); pick(i == 1 ? 2 : i == 2 ? 3 : i); });
+        menu.setListener(i -> { hideMenu(); pick(i == 1 ? 2 : i == 2 ? 4 : i == 3 ? 3 : i); });
         wm.addView(menu, mlp);
     }
 
@@ -566,7 +567,8 @@ public class ScanService extends Service {
         switch (i) {
             case 0: // 個体値チェック
             case 2: // 手持ち登録
-                int mode = i == 0 ? 0 : 1;
+            case 4: // 捨てるポケモン
+                int mode = i == 0 ? 0 : i == 2 ? 1 : 2;
                 boolean restart = auto && prefs().getInt("autoMode", 0) != mode;
                 prefs().edit().putInt("autoMode", mode).putInt("panelMode", 0).apply();
                 applyMode();
@@ -575,7 +577,7 @@ public class ScanService extends Service {
                     stopAutoNow();
                     main.postDelayed(this::startAuto, 900); // 前の自動が止まってから
                 } else startAuto();
-                ov.flash(i == 0 ? "個体値チェックをはじめるよ" : "手持ち登録をはじめるよ");
+                ov.flash(i == 0 ? "個体値チェックをはじめるよ" : i == 2 ? "手持ち登録をはじめるよ" : "捨てるポケモンをさがすよ");
                 break;
             case 1: // バトル
                 stopAutoNow();
@@ -649,55 +651,21 @@ public class ScanService extends Service {
 
     private String markInner(AutoService a, Parser.Reading rd, Calc.Mon mon) throws Exception {
         tapThrough(LEADER_X * W, LEADER_Y * H); // 評価をとじる
-        Frame d = waitSettled(300, 2000);
+        Frame d = waitSettled(250, 2000);
         if (d == null) return "画面がない";
         Parser.Reading now = ocrTop(d);
         if (now.hp != rd.hp || (rd.cp > 0 && now.cp > 0 && now.cp != rd.cp)) return "ちがうポケモンになってた";
-        // ≡ → タグ
-        tapThrough(MENU_X * W, MENU_Y * H);
-        Frame mf = waitSettled(350, 1800);
-        Object[] item = null;
-        if (mf != null) for (Object[] l : ocrLines(mf, 0.30f, 0.98f)) if (((String) l[0]).trim().equals("タグ")) item = l;
-        if (item != null) {
-            tapThrough((Float) item[1], (Float) item[2]);
-            Frame tf = waitSettled(400, 2000);
-            if (tf != null) {
-                List<Object[]> tl = ocrLines(tf, 0.05f, 0.98f);
-                Object[] tag = findLine(tl, "捨てる");
-                if (tag == null) tag = findLine(tl, "博士に送る");
-                if (tag != null) {
-                    tapThrough((Float) tag[1], (Float) tag[2]);
-                    Thread.sleep(400);
-                    Frame tf2 = waitSettled(200, 1200);
-                    Object[] done = null;
-                    if (tf2 != null) {
-                        List<Object[]> t2 = ocrLines(tf2, 0.05f, 0.98f);
-                        for (String s : new String[]{"完了", "保存", "決定", "OK", "ＯＫ", "適用"}) { done = findLine(t2, s); if (done != null) break; }
-                    }
-                    if (done != null) tapThrough((Float) done[1], (Float) done[2]);
-                    else a.back();
-                    Thread.sleep(500);
-                    return "OK(タグ)";
-                }
-            }
-            a.back(); // タグの画面をとじる
-            Thread.sleep(600);
-        } else {
-            tapThrough(MENU_X * W, MENU_Y * H); // メニューをとじる
-            Thread.sleep(400);
-        }
-        // タグがつけられなかった → 名前のうしろに「捨」をつける（ポケGOで「捨」で検索できる）
-        Frame d2 = waitSettled(300, 1500);
-        Parser.Reading r2 = d2 != null ? ocrTop(d2) : null;
-        if (r2 == null || r2.nameRect == null || !isPlainName(r2.nameText, mon.name)) return "タグも名前もつけられなかった";
-        String newName = makeName(mon.name, "捨");
-        int[] nr = r2.nameRect;
+        if (now.nameRect == null || !isPlainName(now.nameText, mon.name)) return "名前の場所がわからない";
+        // 名前の前に「捨」（ポケGOの検索で「捨」で出せる）
+        String base = mon.name.length() > 11 ? mon.name.substring(0, 11) : mon.name;
+        String newName = "捨" + base;
+        int[] nr = now.nameRect;
         tapThrough((nr[0] + nr[2]) / 2f, (nr[1] + nr[3]) / 2f);
-        Thread.sleep(700);
+        Thread.sleep(650);
         String res = a.typeAndOk(newName);
-        Thread.sleep(300);
-        if (okDialogShown()) { tapThrough(OK_X * W, OK_Y * H); Thread.sleep(500); }
-        return "OK(名前→" + newName + "／" + res + ")";
+        Thread.sleep(250);
+        if (okDialogShown()) { tapThrough(OK_X * W, OK_Y * H); Thread.sleep(400); }
+        return "OK(" + newName + "／" + res + ")";
     }
 
     // ================= 博士に送る（本当に） =================
@@ -1375,44 +1343,29 @@ public class ScanService extends Service {
                 String[] tag = judge(thr);
                 Calc.Mon mon = calc.mons[sp.get(0)];
                 log(mon.full() + " " + bars[0] + "/" + bars[1] + "/" + bars[2] + " → " + (tag != null ? tag[1] : thr + "位以内じゃない"));
-                if (tag == null && prefs().getInt("trash", 0) > 0) {
-                    String keep = keepReason(f, rd, sp.get(0));
-                    int tm = prefs().getInt("trash", 0);
-                    if (keep == null && tm == 2) {
-                        // 「捨てる」タグをつける（あとでまとめて送る）
-                        log("捨てるタグ: " + mon.full() + " " + bars[0] + "/" + bars[1] + "/" + bars[2]);
+                boolean trashMode = prefs().getInt("autoMode", 0) == 2;
+                if (trashMode) {
+                    // 捨てるポケモンモード：上位に入らない・ふつうのポケモンだけ名前の前に「捨」をつける
+                    String keep = tag != null ? "上位（" + tag[1] + "）" : keepReason(f, rd, sp.get(0));
+                    if (keep == null) {
                         String res = markTrash(a, rd, mon);
-                        log("→ " + res);
-                        marked++;
+                        log("捨: " + mon.full() + " " + bars[0] + "/" + bars[1] + "/" + bars[2] + " → " + res);
+                        if (res.startsWith("OK")) marked++;
                         final int m2 = marked; final String r2 = res;
-                        ui(() -> ov.flash(r2.startsWith("OK") ? "捨てるタグ：" + mon.full() + "（" + m2 + "匹目）" : "マークできなかった：" + r2));
+                        ui(() -> ov.flash(r2.startsWith("OK") ? "捨" + mon.name + "（" + m2 + "匹目）" : "マークできなかった：" + r2));
                         int lim = prefs().getInt("trashLimit", 0);
-                        if (lim > 0 && marked >= lim) { stopAuto(marked + "匹に捨てるタグをつけたよ"); return; }
-                        // 評価をひらきなおしてから次へ
-                        tapThrough(MEDAL_X * W, MEDAL_Y * H);
+                        if (lim > 0 && marked >= lim) { stopAuto(marked + "匹に「捨」をつけたよ"); return; }
+                        tapThrough(MEDAL_X * W, MEDAL_Y * H); // 評価をひらきなおして次へ
                         waitBars(2500);
-                    } else if (keep == null && tm == 3) {
-                        log("博士に送る: " + mon.full() + " " + bars[0] + "/" + bars[1] + "/" + bars[2]);
-                        String res = transfer(a, rd, mon);
-                        log("→ " + res);
-                        if (res.startsWith("OK")) { sent++; final int s2 = sent; ui(() -> ov.flash("博士に送った：" + mon.full() + "（" + s2 + "匹目）")); continue; }
-                        if (res.startsWith("STOP")) { stopAuto(res.substring(5)); return; }
-                        ui(() -> ov.flash("送れなかった：" + res));
-                        continue;
-                    } else if (keep == null) {
-                        log("博士に送る候補（おためし）: " + mon.full() + " " + bars[0] + "/" + bars[1] + "/" + bars[2]);
-                        ui(() -> ov.flash("博士に送る候補：" + mon.full()));
-                        Thread.sleep(600);
                     } else log("のこす: " + keep);
-                }
-                keptCp = rd.cp; keptName = rd.nameText; // 最後に残したポケモン（送ったあとボックスで次をさがす目印）
-                if (tag != null) {
+                } else if (tag != null) {
                     doFast(a, f, rd, tag, act, mon);
                     if (!auto) return;
                     // 評価をひらきなおしてから次へ
                     tapThrough(MEDAL_X * W, MEDAL_Y * H);
                     if (waitBars(2500) == null) log("ひらきなおせなかった");
                 }
+                keptCp = rd.cp; keptName = rd.nameText;
             }
             // 3) 評価画面のまま横にスワイプして次のポケモン
             stuck = 0;
