@@ -10,8 +10,8 @@ android {
         applicationId 'com.uonly.kotaichi'
         minSdk 26
         targetSdk 34
-        versionCode 17
-        versionName '3.1'
+        versionCode 18
+        versionName '3.2'
     }
 
     // 毎回おなじカギでサインするから、上書きインストールできる
@@ -41,6 +41,6 @@ android {
 }
 
 dependencies {
-    // 日本語の文字を読むやつ（スマホの中だけで動く。ネットいらない）
-    implementation 'com.google.mlkit:text-recognition-japanese:16.0.1'
+    // 日本語の文字を読むやつ（Google Play開発者サービスのを使うからAPKが小さい。さいしょだけ読むためのデータをダウンロードする）
+    implementation 'com.google.android.gms:play-services-mlkit-text-recognition-japanese:16.0.1'
 }
