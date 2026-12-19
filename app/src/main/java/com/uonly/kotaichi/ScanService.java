@@ -543,6 +543,25 @@ public class ScanService extends Service {
         return f;
     }
 
+    /** 画面がちゃんと止まるまでまつ（スワイプの途中で読まないように） */
+    private Frame waitSettled(long minDelay, long timeout) throws InterruptedException {
+        Thread.sleep(minDelay);
+        long end = System.currentTimeMillis() + timeout;
+        int[] prev = null; int calm = 0; Frame last = null;
+        while (System.currentTimeMillis() < end && auto) {
+            Frame f = grabFrame();
+            if (f != null) {
+                int[] s = signature(f.bmp, mask);
+                if (prev != null && sigDiff(s, prev) <= 2 && bigCells(s, prev) == 0) {
+                    if (++calm >= 2) return f;
+                } else calm = 0;
+                prev = s; last = f;
+            }
+            Thread.sleep(110);
+        }
+        return last;
+    }
+
     /** 評価のバーが出てとまるまでまつ。出なければ null */
     private Object[] waitBars(long timeout) throws InterruptedException {
         long end = System.currentTimeMillis() + timeout;
@@ -619,24 +638,35 @@ public class ScanService extends Service {
         while (auto) {
             a = AutoService.inst;
             if (a == null) { log("自動操作の許可がない"); return; }
-            // 1) 評価画面にする
-            Object[] fb = waitBars(350);
+            // 1) 画面が止まってから、評価画面か見る
+            Frame st = waitSettled(0, 2500);
+            int[] bs = st != null ? Bars.read(st.px, W, H, mask) : null;
+            Object[] fb = bs != null ? new Object[]{st, bs} : null;
             if (fb == null) {
                 tapThrough(MEDAL_X * W, MEDAL_Y * H);
                 log("メダルをタップ");
-                fb = waitBars(2500);
-                if (fb == null) {
+                if (waitBars(2500) == null) {
                     ui(() -> ov.flash("評価がひらけない…ポケモンの画面にしてね"));
                     log("評価がひらけなかった");
                     if (++fails >= 3) { stopAuto("評価がひらけないから止めたよ"); return; }
                     continue;
                 }
+                st = waitSettled(150, 2000);
+                bs = st != null ? Bars.read(st.px, W, H, mask) : null;
+                if (bs == null) { log("バーが読めなかった"); continue; }
+                fb = new Object[]{st, bs};
             }
-            Frame f = (Frame) fb[0];
-            int[] bars = (int[]) fb[1];
             // 2) 名前・CP・HPを読む
             Parser.Reading rd = ocrTop(f);
             px = f.px;
+            {   // 読んでるあいだに画面が変わってないか確かめる（ずれ防止）
+                Frame chk = grabFrame();
+                int[] b2 = chk != null ? Bars.read(chk.px, W, H, mask) : null;
+                if (chk == null || b2 == null || !java.util.Arrays.equals(b2, bars) || sigDiff(topSig(chk), topSig(f)) > 4) {
+                    log("読んでるあいだに画面が変わった → 読みなおし");
+                    continue;
+                }
+            }
             List<Integer> sp = determineSpecies(rd, true);
             if (sp.isEmpty() || rd.hp <= 0) {
                 log("ポケモンがわからない（CP" + rd.cp + " HP" + rd.hp + "）→ 次へ");
@@ -675,6 +705,7 @@ public class ScanService extends Service {
             if (!moved) {
                 if (++noChange >= 2) { stopAuto("最後まで見たかも。自動を止めたよ"); return; }
             } else noChange = 0;
+            // 次のループのはじめで画面が止まるまでまつ
         }
     }
 
@@ -682,7 +713,15 @@ public class ScanService extends Service {
     private void doFast(AutoService a, Frame f, Parser.Reading rd, String[] tag, int act, Calc.Mon mon) throws Exception {
         tapThrough(LEADER_X * W, LEADER_Y * H); // 下のキャラクターをタップでとじる
         log("評価をとじた");
-        Thread.sleep(450);
+        Frame dt = waitSettled(300, 2000);
+        if (dt == null) { log("とじたあとの画面がない → やめる"); return; }
+        Parser.Reading now = ocrTop(dt);
+        if (now.hp != rd.hp || (rd.cp > 0 && now.cp > 0 && now.cp != rd.cp)) {
+            log("ちがうポケモンになってた（CP" + now.cp + " HP" + now.hp + "）→ ☆・名前はやめる");
+            ui(() -> ov.flash("ずれたから☆・名前はやめた"));
+            return;
+        }
+        if (now.nameRect != null) { rd = now; }
         if (act == 0 || act == 2) {
             Frame g = grabFrame();
             if (g != null && starFilled(g.px, (int) (STAR_X * W), (int) (STAR_Y * H))) log("☆はもうついてた");
