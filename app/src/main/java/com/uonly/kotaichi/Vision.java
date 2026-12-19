@@ -86,6 +86,41 @@ final class Vision {
 
     // ================= 画面からポケモンを切りぬく =================
 
+    /** 背景のくっきり度（スペシャル背景はくっきりした線や模様が多い）。0〜1 */
+    static double backgroundSharpness(int[] px, int W, int H, int[] mask) {
+        int sc = Math.max(1, Math.round(W / 270f));
+        int w = W / sc, y0 = (int) (H * 0.06f) / sc, y1 = (int) (H * 0.32f) / sc, h = y1 - y0;
+        int[][] ch = new int[3][w * h];
+        for (int j = 0; j < h; j++) for (int i = 0; i < w; i++) {
+            int r = 0, g = 0, b = 0;
+            for (int dy = 0; dy < sc; dy++) for (int dx = 0; dx < sc; dx++) {
+                int p = px[((y0 + j) * sc + dy) * W + i * sc + dx];
+                r += (p >> 16) & 255; g += (p >> 8) & 255; b += p & 255;
+            }
+            int a = sc * sc;
+            ch[0][j * w + i] = r / a; ch[1][j * w + i] = g / a; ch[2][j * w + i] = b / a;
+        }
+        int edge = 0, tot = 0;
+        for (int j = 1; j < h - 1; j++) for (int i = 1; i < w - 1; i++) {
+            float yr = (float) (y0 + j) * sc / H, xr = (float) i / w;
+            if (yr > 0.20f && xr > 0.3f && xr < 0.7f) continue;      // ポケモンのところ
+            if (yr < 0.17f && xr > 0.82f) continue;                   // ☆とカメラ
+            if (yr < 0.10f && xr > 0.3f && xr < 0.7f) continue;      // CPの文字
+            int X = i * sc, Y = (y0 + j) * sc;
+            if (mask != null && X >= mask[0] && X <= mask[2] && Y >= mask[1] && Y <= mask[3]) continue;
+            double gmax = 0;
+            for (int c = 0; c < 3; c++) {
+                int[] a = ch[c];
+                double gx = (a[(j - 1) * w + i + 1] + 2 * a[j * w + i + 1] + a[(j + 1) * w + i + 1]) - (a[(j - 1) * w + i - 1] + 2 * a[j * w + i - 1] + a[(j + 1) * w + i - 1]);
+                double gy = (a[(j + 1) * w + i - 1] + 2 * a[(j + 1) * w + i] + a[(j + 1) * w + i + 1]) - (a[(j - 1) * w + i - 1] + 2 * a[(j - 1) * w + i] + a[(j - 1) * w + i + 1]);
+                gmax = Math.max(gmax, Math.hypot(gx, gy));
+            }
+            tot++;
+            if (gmax > 60) edge++;
+        }
+        return tot == 0 ? 0 : (double) edge / tot;
+    }
+
     /** 名前の白いカードの上のはし。見つからなければ -1 */
     static int cardTop(int[] px, int W, int H) {
         for (int y = (int) (H * 0.25); y < H * 0.75; y += 2) {

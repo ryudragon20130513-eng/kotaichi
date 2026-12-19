@@ -627,6 +627,8 @@ public class ScanService extends Service {
         if (rd.lucky) return "キラ";
         if (rd.nameText == null || !isPlainName(rd.nameText, m.name)) return "ニックネームつき";
         if (starFilled(f.px, (int) (STAR_X * W), (int) (STAR_Y * H))) return "お気に入り";
+        double bgs = Vision.backgroundSharpness(f.px, W, H, mask);
+        if (bgs >= 0.28) return String.format(Locale.ROOT, "背景つきかも（%.2f）", bgs);
         int ct = Vision.cardTop(f.px, W, H);
         if (ct <= 0) return "見た目が確かめられない";
         int y0 = rd.cp > 0 && rd.cpBottom > 0 ? rd.cpBottom + H / 200 : (int) (H * 0.045);
