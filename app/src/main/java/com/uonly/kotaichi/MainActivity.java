@@ -26,6 +26,7 @@ public class MainActivity extends Activity {
     private Button overlayBtn, notifBtn, startBtn, a11yBtn;
     private LinearLayout lvRow, floorRow, thrRow, actRow, panelRow, modeRow, pmodeRow;
     private Button boxBtn;
+    private LinearLayout limitRow, minCpRow, movesRow;
     private float dp;
 
     @Override
@@ -69,6 +70,14 @@ public class MainActivity extends Activity {
         col.addView(text("自動でやること", 13, false, Color.WHITE));
         modeRow = row(); col.addView(modeRow);
         col.addView(text("「手持ち登録」は評価をひらかないで、名前・CP・HP・技を読んで手持ちリストを作る（レイドとバトルに使う）", 12, false, Color.rgb(147, 166, 212)));
+        col.addView(text("手持ち登録のしかた", 13, false, Color.WHITE));
+        col.addView(text("何匹まで", 12, false, Color.rgb(147, 166, 212)));
+        limitRow = row(); col.addView(limitRow);
+        col.addView(text("CPがこれより下になったら止める", 12, false, Color.rgb(147, 166, 212)));
+        minCpRow = row(); col.addView(minCpRow);
+        col.addView(text("技も読む", 12, false, Color.rgb(147, 166, 212)));
+        movesRow = row(); col.addView(movesRow);
+        col.addView(text("おすすめ：ポケGOのボックスを「CP順」にならべて、一番上のポケモンから手持ち登録をスタートすると、強いのから登録できる。レイドに使うのは強いのだけだから「200匹まで」とか「CP2000より下で止める」にするとすぐ終わるよ。技を読まないほうが速い（技はおぼえられる技で計算する）", 12, false, Color.rgb(255, 210, 110)));
         boxBtn = button("手持ちリスト", v -> showBox(), false);
         col.addView(boxBtn);
         col.addView(button("レイドのパーティを出す", v -> startActivity(new Intent(this, RaidActivity.class)), true));
@@ -210,6 +219,9 @@ public class MainActivity extends Activity {
         SharedPreferences sp = getSharedPreferences("kotaichi", MODE_PRIVATE);
         chips(pmodeRow, new int[]{0, 1}, new String[]{"個体値", "バトル"}, "panelMode", sp.getInt("panelMode", 0));
         chips(modeRow, new int[]{0, 1}, new String[]{"個体値チェック", "手持ち登録"}, "autoMode", sp.getInt("autoMode", 0));
+        chips(limitRow, new int[]{50, 100, 200, 0}, new String[]{"50", "100", "200", "ぜんぶ"}, "boxLimit", sp.getInt("boxLimit", 0));
+        chips(minCpRow, new int[]{0, 1500, 2000, 2500}, new String[]{"なし", "1500", "2000", "2500"}, "boxMinCp", sp.getInt("boxMinCp", 0));
+        chips(movesRow, new int[]{0, 1}, new String[]{"読まない（速い）", "読む"}, "boxMoves", sp.getInt("boxMoves", 0));
         int pc = sp.getBoolean("startCollapsed", false) ? 1 : 0;
         chips(panelRow, new int[]{0, 1}, new String[]{"いつも出す", "小さくしておく"}, "panelTmp", pc);
         chips(lvRow, new int[]{78, 98, 100}, new String[]{"Lv40", "Lv50", "Lv51"}, "maxIdx", sp.getInt("maxIdx", 98));

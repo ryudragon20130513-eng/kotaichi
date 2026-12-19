@@ -623,12 +623,15 @@ public class ScanService extends Service {
     /** 自動で手持ちを登録していく（評価はひらかない。速い） */
     private void runBoxLoop() throws Exception {
         AutoService a;
-        int fails = 0, noChange = 0, count = 0;
-        log("手持ち登録スタート");
+        int fails = 0, noChange = 0, count = 0, low = 0;
+        int limit = prefs().getInt("boxLimit", 0);       // 何匹まで（0=ぜんぶ）
+        int minCp = prefs().getInt("boxMinCp", 0);       // このCPより下がつづいたら止める
+        boolean readMoves = prefs().getInt("boxMoves", 0) == 1;
+        log("手持ち登録スタート（" + (limit > 0 ? limit + "匹まで" : "ぜんぶ") + (minCp > 0 ? "・CP" + minCp + "より下で止める" : "") + (readMoves ? "・技も読む" : "") + "）");
         while (auto) {
             a = AutoService.inst;
             if (a == null) { log("自動操作の許可がない"); return; }
-            Frame f = waitSettled(0, 1800);
+            Frame f = waitSettled(0, 1500);
             if (f == null) continue;
             if (Bars.read(f.px, W, H, mask) != null) { // 評価画面がひらいてたらとじる
                 tapThrough(LEADER_X * W, LEADER_Y * H);
@@ -637,32 +640,37 @@ public class ScanService extends Service {
             }
             Parser.Reading rd = ocrTop(f);
             px = f.px;
-            List<Integer> sp = rd.hp > 0 && (rd.cp > 0 || !rd.cpFrags.isEmpty()) ? determineSpecies(rd, false) : new ArrayList<>();
-            if (sp.isEmpty() || rd.cp <= 0) {
+            List<Integer> sp = rd.hp > 0 && rd.cp > 0 ? determineSpecies(rd, false) : new ArrayList<>();
+            if (sp.isEmpty()) {
                 log("登録できなかった（CP" + rd.cp + " HP" + rd.hp + "）");
-                if (++fails >= 6) { stopAuto("読めないのがつづいたから止めたよ（" + count + "匹登録）"); return; }
+                if (++fails >= 6) { box.save(); stopAuto("読めないのがつづいたから止めたよ（" + count + "匹登録）"); return; }
             } else {
                 fails = 0;
+                if (minCp > 0 && rd.cp < minCp) {
+                    if (++low >= 3) { box.save(); stopAuto("CP" + minCp + "より下になったから止めたよ（" + count + "匹登録）"); return; }
+                } else low = 0;
                 int mi = sp.get(0);
-                int[] mv = ocrMoves(f);
                 Box.Entry e = new Box.Entry();
                 e.mon = mi; e.cp = rd.cp; e.hp = rd.hp; e.time = System.currentTimeMillis();
                 e.nick = rd.nameText != null ? rd.nameText : "";
                 List<Calc.Cand> cs = calc.search(mi, rd.cp, rd.hp, 100);
                 if (cs.size() == 1) { Calc.Cand c = cs.get(0); e.a = c.a; e.d = c.d; e.h = c.h; e.lvIdx = c.lvIdx; e.exact = true; }
-                List<Integer> ch = new ArrayList<>();
-                for (int m : mv) {
-                    if (db.fast[m]) { if (e.fast < 0) e.fast = m; }
-                    else if (!ch.contains(m)) ch.add(m);
+                if (readMoves) {
+                    List<Integer> ch = new ArrayList<>();
+                    for (int m : ocrMoves(f)) {
+                        if (db.fast[m]) { if (e.fast < 0) e.fast = m; }
+                        else if (!ch.contains(m)) ch.add(m);
+                    }
+                    e.charged = new int[ch.size()];
+                    for (int i = 0; i < e.charged.length; i++) e.charged[i] = ch.get(i);
                 }
-                e.charged = new int[ch.size()];
-                for (int i = 0; i < e.charged.length; i++) e.charged[i] = ch.get(i);
                 box.upsert(e);
                 count++;
-                if (count % 5 == 0) box.save();
-                final String msg = "登録: " + calc.mons[mi].full() + " CP" + rd.cp + (e.fast >= 0 ? " " + db.ja[e.fast] : "") + "（" + box.list.size() + "匹）";
+                if (count % 10 == 0) box.save();
+                final String msg = "登録 " + count + (limit > 0 ? "/" + limit : "") + "：" + calc.mons[mi].full() + " CP" + rd.cp;
                 ui(() -> ov.flash(msg));
-                log(msg + (e.charged.length > 0 ? " / " + db.ja[e.charged[0]] : ""));
+                log(msg + (e.fast >= 0 ? " " + db.ja[e.fast] : ""));
+                if (limit > 0 && count >= limit) { box.save(); stopAuto(count + "匹登録したよ"); return; }
             }
             boolean moved = swipeAndWait(a, SWIPE_Y);
             if (!moved) moved = swipeAndWait(a, 0.22f);
