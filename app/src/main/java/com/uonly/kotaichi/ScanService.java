@@ -250,7 +250,7 @@ public class ScanService extends Service {
         @Override public void run() {
             if (stopped) return;
             try { step(); } catch (Exception ignored) { }
-            if (!stopped) bg.postDelayed(this, 450);
+            if (!stopped) bg.postDelayed(this, 220);
         }
     };
 
@@ -263,8 +263,9 @@ public class ScanService extends Service {
         int[] m = mask;
         int[] sig = signature(bmp, m);
         int diff = prevSig == null ? 999 : sigDiff(sig, prevSig);
+        int bigCells = prevSig == null ? 0 : bigCells(sig, prevSig);
         prevSig = sig;
-        if (diff > 7) {
+        if (diff > 6 || bigCells > 2) {
             if (!changed) ui(() -> ov.showReading());
             changed = true; stable = 0;
             return;
@@ -306,6 +307,13 @@ public class ScanService extends Service {
         return s;
     }
 
+    /** 大きく変わったマスの数（評価のバーがのびてる途中とかを見のがさない） */
+    private int bigCells(int[] a, int[] b) {
+        int n = 0;
+        for (int i = 0; i < a.length; i++) if (a[i] >= 0 && b[i] >= 0 && Math.abs(a[i] - b[i]) > 35) n++;
+        return n;
+    }
+
     private int sigDiff(int[] a, int[] b) {
         long sum = 0; int n = 0;
         for (int i = 0; i < a.length; i++) {
@@ -327,7 +335,9 @@ public class ScanService extends Service {
         }
         busy = true;
         Executor ex = r -> bg.post(r);
-        recognizer.process(InputImage.fromBitmap(bmp, 0))
+        // 文字は画面の上半分だけ読む（はやい）。メニューをさがすときだけぜんぶ
+        Bitmap ocr = auto && autoState == ST_MENU ? bmp : Bitmap.createBitmap(bmp, 0, 0, W, (int) (H * 0.56f));
+        recognizer.process(InputImage.fromBitmap(ocr, 0))
                 .addOnSuccessListener(ex, text -> { busy = false; handle(text, bars); })
                 .addOnFailureListener(ex, e -> { busy = false; changed = true; });
     }
@@ -469,7 +479,9 @@ public class ScanService extends Service {
     private int[] lastBars = null;
     private List<String> lastFrags = new ArrayList<>();
     private long stateToken = 0;
-    private boolean triedMenu = false;
+    private boolean triedMenu = false, inAppraisal = false;
+    private String lastKey = null;
+    private long lastKeyAt = 0;
 
     private SharedPreferences prefs() { return getSharedPreferences("kotaichi", MODE_PRIVATE); }
 
@@ -479,7 +491,9 @@ public class ScanService extends Service {
         bg.postDelayed(() -> {
             if (!auto || stateToken != my || autoState != st) return;
             AutoService a = AutoService.inst;
-            if (st == ST_APPRAISE && !triedMenu && a != null) {
+            if (st == ST_APPRAISE && inAppraisal) {
+                stopAuto("最後まで見たかも。自動を止めたよ");
+            } else if (st == ST_APPRAISE && !triedMenu && a != null) {
                 // メダルで評価がひらかなかった → メニューからためす
                 triedMenu = true;
                 a.tap(W * 0.861f, H * 0.940f);
@@ -527,24 +541,38 @@ public class ScanService extends Service {
         bg.postDelayed(() -> {
             autoBusy = false;
             if (!auto) return;
-            triedMenu = false;
+            triedMenu = false; inAppraisal = false;
             a.tap(mx, my);
             autoState = ST_APPRAISE;
-            armTimeout(4500);
-        }, 400);
+            armTimeout(3500);
+        }, 120);
     }
 
     /** 評価画面を読みおわったとき */
     private void onAppraisal() {
         if (!auto) return;
         AutoService a = AutoService.inst;
-        if (a == null) return;
+        if (a == null || cands.isEmpty()) return;
+        Calc.Cand c = cands.get(0);
+        String key = c.mon + ":" + lastCp + ":" + lastHp + ":" + c.a + "/" + c.d + "/" + c.h;
+        if (key.equals(lastKey) && System.currentTimeMillis() - lastKeyAt < 2500) return; // 同じポケモンをもう一回読んだだけ
+        lastKey = key; lastKeyAt = System.currentTimeMillis();
         ++stateToken;
+        failCount = 0; stallCount = 0;
         pending = judge(prefs().getInt("thr", 100));
-        final String msg = pending != null ? pending[1] : "条件に入ってない";
+        int act = prefs().getInt("act", 0);
+        if (pending == null) {
+            // 条件に入ってない → 評価画面のまま右の▶で次へ（もどらないからはやい）
+            inAppraisal = true;
+            autoState = ST_APPRAISE;
+            bg.postDelayed(() -> { if (auto) { a.tap(W * 0.958f, H * 0.80f); armTimeout(3500); } }, 120);
+            return;
+        }
+        final String msg = pending[1];
         ui(() -> ov.flash(msg));
+        // ☆か名前をやるときは、いったんもどる
         autoState = ST_RETURN;
-        bg.postDelayed(() -> { if (auto) { a.back(); armTimeout(4000); } }, 700);
+        bg.postDelayed(() -> { if (auto) { a.back(); armTimeout(3000); } }, 150);
     }
 
     private void doActions(Parser.Reading rd, String[] tag) {
@@ -552,27 +580,27 @@ public class ScanService extends Service {
         if (a == null) return;
         autoBusy = true;
         final int act = prefs().getInt("act", 0);
-        long t = 400;
+        long t = 150;
         if (tag != null && (act == 0 || act == 2)) {
-            final float sx = prefs().getFloat("starX", 0.903f) * W, sy = prefs().getFloat("starY", 0.077f) * H;
+            final float sx = 0.903f * W, sy = 0.077f * H; // ☆はいつも右上
             bg.postDelayed(() -> {
                 if (!auto) return;
                 if (!starFilled((int) sx, (int) sy)) { a.tap(sx, sy); ui(() -> ov.flash("☆つけた " + tag[1])); }
             }, t);
-            t += 900;
+            t += 450;
         }
         if (tag != null && (act == 1 || act == 2) && rd.nameRect != null && !cands.isEmpty()
                 && isPlainName(rd.nameText, calc.mons[cands.get(0).mon].name)) {
             final int[] nr = rd.nameRect;
             final String newName = makeName(calc.mons[cands.get(0).mon].name, tag[2]);
             bg.postDelayed(() -> { if (auto) a.tap((nr[0] + nr[2]) / 2f, (nr[1] + nr[3]) / 2f); }, t);
-            t += 1300;
+            t += 900;
             bg.postDelayed(() -> {
                 if (!auto) return;
                 boolean ok = a.typeAndOk(newName);
                 ui(() -> ov.flash(ok ? "名前→" + newName : "名前を入れれなかった"));
             }, t);
-            t += 1700;
+            t += 1200;
         }
         bg.postDelayed(() -> { autoBusy = false; if (auto) swipeNext(); }, t);
     }
@@ -591,7 +619,7 @@ public class ScanService extends Service {
                 if (stallCount >= 3) stopAuto("最後まで見たかも。自動を止めたよ");
                 else swipeNext();
             }
-        }, 5000);
+        }, 3000);
     }
 
     private void stopAuto(String msg) {

@@ -74,12 +74,6 @@ public class MainActivity extends Activity {
         a11yBtn = button("③ 自動操作の許可", v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)), false);
         col.addView(a11yBtn);
         col.addView(text("「インストールしたアプリ」→「こたいちチェッカー（自動）」をオン。オンにできないときは、アプリ情報の右上︙から「制限付き設定を許可」してからやってね", 12, false, Color.rgb(147, 166, 212)));
-        col.addView(button("☆の位置をあわせる（ポケGOの上でやる）", v -> {
-            if (!ScanService.running) { Toast.makeText(this, "先にスタートしてね", Toast.LENGTH_LONG).show(); return; }
-            startService(new Intent(this, ScanService.class).setAction(ScanService.ACTION_CALIB));
-            Toast.makeText(this, "ポケGOでポケモンの画面をひらいて、赤い丸を☆にあわせてね", Toast.LENGTH_LONG).show();
-            moveTaskToBack(true);
-        }, false));
         col.addView(text("何位以内なら", 13, false, Color.WHITE));
         thrRow = row();
         col.addView(thrRow);
