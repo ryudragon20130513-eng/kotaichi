@@ -158,6 +158,7 @@ public class ScanService extends Service {
         db = new MoveDb(asset("moves.json"), asset("monextra.json"));
         box = new Box(new java.io.File(getFilesDir(), "box.tsv"));
         battle = new Battle(calc, db);
+        for (String line : asset("wild.txt").split("\n")) { line = line.trim(); if (!line.isEmpty() && !line.startsWith("#")) WILD.add(line); }
         wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
         DisplayMetrics dm = new DisplayMetrics();
         wm.getDefaultDisplay().getRealMetrics(dm);
@@ -602,15 +603,17 @@ public class ScanService extends Service {
             "チリーン", "リーシャン", "イーブイ", "ラプラス", "カビゴン", "ポリゴン", "ストライク", "カイロス", "ケンタロス", "ガルーラ", "バリヤード", "カモネギ"));
 
     /** のこす理由。null なら博士に送ってOKな候補 */
+    private final java.util.Set<String> WILD = new java.util.HashSet<>();
+
     private String keepReason(Frame f, Parser.Reading rd, int mi) {
         Calc.Mon m = calc.mons[mi];
         int fl = db.monFlags[mi];
+        if (!WILD.contains(m.name)) return "今の野生でふつうに出ない";
         if ((fl & 1) != 0) return "伝説";
         if ((fl & 2) != 0) return "幻";
         if ((fl & 4) != 0) return "ウルトラビースト";
         if ((fl & 8) != 0) return "地域限定";
         if ((fl & 16) != 0) return "交換できない";
-        if ((fl & 32) != 0) return "御三家";
         if (RARE.contains(m.name)) return "めずらしい";
         for (int k : calc.family(mi)) if (RARE.contains(calc.mons[k].name)) return "めずらしい進化先";
         if (!m.form.isEmpty() && !m.form.equals("アローラ") && !m.form.equals("ガラル") && !m.form.equals("ヒスイ") && !m.form.equals("パルデア")) return "すがたちがい";
@@ -626,6 +629,142 @@ public class ScanService extends Service {
         if (v[1] < 99 && v[1] <= v[0] + 0.08) return "色ちがいかも";
         if (v[2] < v[0] - 0.02) return "コスチュームかも";
         return null;
+    }
+
+
+    // ================= 博士に送る（本当に） =================
+    private int keptCp = -1;
+    private String keptName = null;
+    private static final float MENU_X = 0.861f, MENU_Y = 0.940f;
+
+    /** 文字を読んで {文字, 中心x, 中心y} のリスト。y0〜y1 の範囲だけ */
+    private List<Object[]> ocrLines(Frame f, float y0r, float y1r) throws Exception {
+        int y0 = (int) (H * y0r), hh = (int) (H * y1r) - y0;
+        Bitmap part = Bitmap.createBitmap(f.bmp, 0, y0, W, hh);
+        int[] m = mask;
+        if (m != null) {
+            part = part.copy(Bitmap.Config.ARGB_8888, true);
+            Canvas c = new Canvas(part); Paint p = new Paint(); p.setColor(Color.BLACK);
+            c.drawRect(new Rect(m[0], m[1] - y0, m[2], m[3] - y0), p);
+        }
+        Bitmap small = Bitmap.createScaledBitmap(part, (int) (W * OCR_SCALE), (int) (hh * OCR_SCALE), true);
+        Text text = Tasks.await(recognizer.process(InputImage.fromBitmap(small, 0)));
+        List<Object[]> out = new ArrayList<>();
+        float k = 1 / OCR_SCALE;
+        for (Text.TextBlock b : text.getTextBlocks())
+            for (Text.Line l : b.getLines()) {
+                Rect r = l.getBoundingBox();
+                if (r != null) out.add(new Object[]{l.getText(), r.centerX() * k, r.centerY() * k + y0});
+            }
+        return out;
+    }
+
+    private Object[] findLine(List<Object[]> lines, String s) {
+        for (Object[] l : lines) if (((String) l[0]).replace(" ", "").contains(s)) return l;
+        return null;
+    }
+
+    /** 評価をとじて → ≡ → 博士に送る → はい → ボックスで次のポケモンをひらく。"OK…" ならできた */
+    private String transfer(AutoService a, Parser.Reading rd, Calc.Mon mon) throws Exception {
+        // パネルが確認の画面やボックスにかぶらないように、いったん小さくする
+        main.post(() -> setPanel(false));
+        Thread.sleep(400);
+        try { return transferInner(a, rd, mon); }
+        finally { main.post(() -> setPanel(true)); Thread.sleep(400); }
+    }
+
+    private String transferInner(AutoService a, Parser.Reading rd, Calc.Mon mon) throws Exception {
+        tapThrough(LEADER_X * W, LEADER_Y * H); // 評価をとじる
+        Frame d = waitSettled(300, 2000);
+        if (d == null) return "画面がない";
+        Parser.Reading now = ocrTop(d);
+        if (now.hp != rd.hp || (rd.cp > 0 && now.cp > 0 && now.cp != rd.cp)) return "ちがうポケモンになってた";
+        // ≡ メニュー
+        tapThrough(MENU_X * W, MENU_Y * H);
+        Frame mf = waitSettled(350, 1800);
+        Object[] item = mf != null ? findLine(ocrLines(mf, 0.30f, 0.98f), "博士に送") : null;
+        if (item == null) { tapThrough(MENU_X * W, MENU_Y * H); return "メニューに「博士に送る」がない"; }
+        tapThrough((Float) item[1], (Float) item[2]);
+        // 確認：名前が合ってるか見てから「はい」
+        Frame df = waitSettled(350, 1800);
+        if (df == null) return "確認の画面が出ない";
+        List<Object[]> dl = ocrLines(df, 0.25f, 0.80f);
+        Object[] q = findLine(dl, "博士に送");
+        Object[] yes = findLine(dl, "はい");
+        Object[] no = findLine(dl, "いいえ");
+        String qs = q != null ? Kana.norm((String) q[0]) : "";
+        if (q == null || yes == null || !qs.contains(Kana.norm(mon.name))) {
+            if (no != null) tapThrough((Float) no[1], (Float) no[2]);
+            return "確認の画面の名前が合わない（やめた）";
+        }
+        tapThrough((Float) yes[1], (Float) yes[2]);
+        Thread.sleep(700);
+        // もう1回確認が出たら（だいじなポケモンかも）やめる
+        Frame df2 = waitSettled(300, 1500);
+        if (df2 != null) {
+            List<Object[]> d2 = ocrLines(df2, 0.25f, 0.80f);
+            if (findLine(d2, "博士に送") != null) {
+                Object[] no2 = findLine(d2, "いいえ");
+                if (no2 != null) tapThrough((Float) no2[1], (Float) no2[2]);
+                return "STOP もう1回確認が出たから止めたよ（だいじなポケモンかも）";
+            }
+        }
+        // ボックスにもどってるから、最後に残したポケモンの次をひらく
+        return openNextInBox(a) ? "OK" : "STOP ボックスでどこまで見たかわからなくなったから止めたよ";
+    }
+
+    private boolean openNextInBox(AutoService a) throws Exception {
+        float rowH = H * 0.1667f;
+        for (int tries = 0; tries < 8 && auto; tries++) {
+            Frame g = waitSettled(250, 2000);
+            if (g == null) return false;
+            List<Object[]> ls = ocrLines(g, 0.15f, 0.97f);
+            // CPのラベル（cp512 みたいなの）をあつめる
+            List<float[]> cells = new ArrayList<>(); // {cp, x, y}
+            for (Object[] l : ls) {
+                String s = Parser.up((String) l[0]);
+                int k = s.indexOf("CP");
+                if (k < 0) continue;
+                int v = Parser.digits(s.substring(k + 2));
+                if (v >= 10) cells.add(new float[]{v, (Float) l[1], (Float) l[2]});
+            }
+            if (cells.size() < 3) return false;
+            cells.sort((p, q) -> Math.abs(p[2] - q[2]) > rowH * 0.4f ? Float.compare(p[2], q[2]) : Float.compare(p[1], q[1]));
+            int idx = -1;
+            if (keptCp < 0) idx = -1;
+            else for (int i = 0; i < cells.size(); i++) {
+                if ((int) cells.get(i)[0] != keptCp) continue;
+                // 名前もたしかめる（同じCPがいたとき用）
+                if (keptName != null) {
+                    String kn = Parser.nameNorm(keptName);
+                    boolean nameOk = false;
+                    for (Object[] l : ls) {
+                        float dx = Math.abs((Float) l[1] - cells.get(i)[1]), dy = (Float) l[2] - cells.get(i)[2];
+                        if (dx < W * 0.15f && dy > rowH * 0.3f && dy < rowH * 0.8f) {
+                            String nn = Parser.nameNorm((String) l[0]);
+                            if (!nn.isEmpty() && (kn.startsWith(nn) || nn.startsWith(kn.substring(0, Math.min(3, kn.length()))))) nameOk = true;
+                        }
+                    }
+                    if (!nameOk) continue;
+                }
+                idx = i; break;
+            }
+            float[] target;
+            if (keptCp < 0) target = cells.get(0);
+            else if (idx >= 0 && idx + 1 < cells.size()) target = cells.get(idx + 1);
+            else {
+                // 見えてないから少し下にスクロール（ゆっくり動かして止める）
+                a.swipe(W * 0.5f, H * 0.80f, W * 0.5f, H * 0.80f - rowH * 2, 900);
+                Thread.sleep(700);
+                continue;
+            }
+            tapThrough(target[1], target[2] + H * 0.055f); // ポケモンの絵のところ
+            Frame det = waitSettled(500, 2500);
+            if (det == null) return false;
+            Parser.Reading r = ocrTop(det);
+            return r.hp > 0;
+        }
+        return false;
     }
 
     // ================= 手持ち =================
@@ -1106,7 +1245,7 @@ public class ScanService extends Service {
 
     private void runLoop() throws Exception {
         AutoService a = AutoService.inst;
-        int noChange = 0, fails = 0, rereads = 0, stuck = 0;
+        int noChange = 0, fails = 0, rereads = 0, stuck = 0, sent = 0;
         log("自動スタート");
         while (auto) {
             a = AutoService.inst;
@@ -1170,12 +1309,21 @@ public class ScanService extends Service {
                 log(mon.full() + " " + bars[0] + "/" + bars[1] + "/" + bars[2] + " → " + (tag != null ? tag[1] : thr + "位以内じゃない"));
                 if (tag == null && prefs().getInt("trash", 0) > 0) {
                     String keep = keepReason(f, rd, sp.get(0));
-                    if (keep == null) {
+                    if (keep == null && prefs().getInt("trash", 0) == 2) {
+                        log("博士に送る: " + mon.full() + " " + bars[0] + "/" + bars[1] + "/" + bars[2]);
+                        String res = transfer(a, rd, mon);
+                        log("→ " + res);
+                        if (res.startsWith("OK")) { sent++; final int s2 = sent; ui(() -> ov.flash("博士に送った：" + mon.full() + "（" + s2 + "匹目）")); continue; }
+                        if (res.startsWith("STOP")) { stopAuto(res.substring(5)); return; }
+                        ui(() -> ov.flash("送れなかった：" + res));
+                        continue; // 画面がどこかわからないから、もう一回見なおす
+                    } else if (keep == null) {
                         log("博士に送る候補（おためし）: " + mon.full() + " " + bars[0] + "/" + bars[1] + "/" + bars[2]);
                         ui(() -> ov.flash("博士に送る候補：" + mon.full()));
                         Thread.sleep(600);
                     } else log("のこす: " + keep);
                 }
+                keptCp = rd.cp; keptName = rd.nameText; // 最後に残したポケモン（送ったあとボックスで次をさがす目印）
                 if (tag != null) {
                     doFast(a, f, rd, tag, act, mon);
                     if (!auto) return;
