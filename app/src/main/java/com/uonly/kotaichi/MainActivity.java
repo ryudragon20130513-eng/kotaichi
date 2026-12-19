@@ -24,7 +24,7 @@ public class MainActivity extends Activity {
 
     private static final int REQ_CAPTURE = 10;
     private Button overlayBtn, notifBtn, startBtn, a11yBtn;
-    private LinearLayout lvRow, floorRow, thrRow, actRow;
+    private LinearLayout lvRow, floorRow, thrRow, actRow, panelRow;
     private float dp;
 
     @Override
@@ -62,6 +62,10 @@ public class MainActivity extends Activity {
         col.addView(space(16));
 
         col.addView(text("せってい", 13, true, Color.rgb(147, 166, 212)));
+        col.addView(text("パネル（ポケGOの上に出るやつ）", 13, false, Color.WHITE));
+        panelRow = row();
+        col.addView(panelRow);
+        col.addView(text("「小さくしておく」にすると右に小さい「IV」だけ出て、タップすると結果が出る。パネルはいつも評価のバーにかぶらない場所に出るよ", 12, false, Color.rgb(147, 166, 212)));
         col.addView(text("いちばん上のLv", 13, false, Color.WHITE));
         lvRow = row();
         col.addView(lvRow);
@@ -93,10 +97,10 @@ public class MainActivity extends Activity {
                 "3. パネルにポケモンの名前がでる\n" +
                 "4. 右下のメダルで評価をひらくと、バーを読んで個体値と順位がでる\n" +
                 "5. 自動にすると、評価をひらく→☆や名前→次のポケモン、を勝手にやる\n" +
-                "6. パネルの上の「≡ IV」をタップで小さくなる。ひっぱると動かせる\n\n" +
+                "6. パネルの「▼ IV」をタップで小さくなる。小さい「IV」をタップでまた出る\n\n" +
                 "※ポケモンは名前で決める。ニックネームのときは見た目（色と形）で決める\n" +
                 "※まちがってたらパネルの名前をタップすると次の候補になる\n" +
-                "※パネルがCPや名前やHPにかぶってると読めないから、かぶらないとこに動かしてね",
+                "※パネルはCP・名前・HP・評価のバーにかぶらない場所に自動で出るよ",
                 13, false, Color.rgb(205, 215, 240)));
         setContentView(sv);
         buildChips();
@@ -153,6 +157,8 @@ public class MainActivity extends Activity {
     // ---------- 設定のボタン ----------
     private void buildChips() {
         SharedPreferences sp = getSharedPreferences("kotaichi", MODE_PRIVATE);
+        int pc = sp.getBoolean("startCollapsed", false) ? 1 : 0;
+        chips(panelRow, new int[]{0, 1}, new String[]{"いつも出す", "小さくしておく"}, "panelTmp", pc);
         chips(lvRow, new int[]{78, 98, 100}, new String[]{"Lv40", "Lv50", "Lv51"}, "maxIdx", sp.getInt("maxIdx", 98));
         chips(floorRow, new int[]{0, 1, 5, 10, 12}, new String[]{"0", "1 交換", "5 親友", "10 レイド", "12 キラ"}, "floor", sp.getInt("floor", 0));
         chips(thrRow, new int[]{10, 50, 100, 300, 4096}, new String[]{"10位", "50位", "100位", "300位", "ぜんぶ"}, "thr", sp.getInt("thr", 100));
@@ -175,7 +181,8 @@ public class MainActivity extends Activity {
             lp.setMargins((int) (2 * dp), 0, (int) (2 * dp), 0);
             t.setLayoutParams(lp);
             t.setOnClickListener(x -> {
-                getSharedPreferences("kotaichi", MODE_PRIVATE).edit().putInt(key, v).apply();
+                if (key.equals("panelTmp")) getSharedPreferences("kotaichi", MODE_PRIVATE).edit().putBoolean("startCollapsed", v == 1).apply();
+                else getSharedPreferences("kotaichi", MODE_PRIVATE).edit().putInt(key, v).apply();
                 buildChips();
             });
             row.addView(t);

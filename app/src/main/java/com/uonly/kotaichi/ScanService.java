@@ -194,17 +194,14 @@ public class ScanService extends Service {
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT);
         lp.gravity = Gravity.TOP | Gravity.LEFT;
-        lp.x = sp.getInt("ovx", (W - lp.width) / 2);
-        lp.y = sp.getInt("ovy", (int) (H * 0.535f));
-        clampPos();
+        if (sp.getBoolean("startCollapsed", false)) {
+            ov.setCollapsed(true);
+            lp.width = ov.wantWidth(W); lp.height = ov.wantHeight();
+        }
+        placePanel();
         ov.setListener(new OverlayView.Listener() {
             @Override public void onMove(int dx, int dy, boolean end) {
-                lp.x += dx; lp.y += dy; clampPos();
-                wm.updateViewLayout(ov, lp);
-                if (end) {
-                    getSharedPreferences("kotaichi", MODE_PRIVATE).edit().putInt("ovx", lp.x).putInt("ovy", lp.y).apply();
-                    updateMask();
-                }
+                // パネルは決まった場所から動かさない（評価のバーやCP・名前にかぶらないように）
             }
             @Override public void onPrev() { if (!cands.isEmpty()) { candIdx = (candIdx - 1 + cands.size()) % cands.size(); bg.post(() -> showCand()); } }
             @Override public void onNext() { if (!cands.isEmpty()) { candIdx = (candIdx + 1) % cands.size(); bg.post(() -> showCand()); } }
@@ -227,13 +224,28 @@ public class ScanService extends Service {
             }
             @Override public void onToggle() {
                 ov.setCollapsed(!ov.isCollapsed());
-                lp.width = ov.wantWidth(W); lp.height = ov.wantHeight(); clampPos();
+                lp.width = ov.wantWidth(W); lp.height = ov.wantHeight();
+                placePanel();
                 wm.updateViewLayout(ov, lp);
                 updateMask();
             }
         });
         wm.addView(ov, lp);
         updateMask();
+    }
+
+    /** パネルの場所：HPの下〜評価の「こうげき」の上のすきま。小さいときは右のHPの横 */
+    private void placePanel() {
+        if (ov.isCollapsed()) {
+            lp.x = W - lp.width - (int) (8 * getResources().getDisplayMetrics().density);
+            lp.y = (int) (H * 0.49f);
+        } else {
+            lp.x = (W - lp.width) / 2;
+            int top = (int) (H * 0.556f), bottomLimit = (int) (H * 0.735f);
+            if (top + lp.height > bottomLimit) top = Math.max((int) (H * 0.49f), bottomLimit - lp.height);
+            lp.y = top;
+        }
+        clampPos();
     }
 
     private void clampPos() {

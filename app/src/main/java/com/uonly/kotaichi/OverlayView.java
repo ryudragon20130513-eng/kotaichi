@@ -99,7 +99,7 @@ public class OverlayView extends View {
         c.restore();
         txt.setTextSize(13 * dp); txt.setColor(Color.rgb(200, 214, 255));
         txt.setTextAlign(Paint.Align.LEFT);
-        c.drawText("≡ IV", 12 * dp, hh / 2 + 5 * dp, txt);
+        c.drawText("▼ IV", 12 * dp, hh / 2 + 5 * dp, txt);
         txt.setTextAlign(Paint.Align.CENTER);
         if (candCount > 1) {
             c.drawText("◀", w * 0.29f, hh / 2 + 5 * dp, txt);
