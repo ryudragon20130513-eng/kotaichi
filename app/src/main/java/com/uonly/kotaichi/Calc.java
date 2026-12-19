@@ -140,13 +140,17 @@ public final class Calc {
         return r;
     }
 
-    /** そのリーグで使う意味があるか（ハイパーは1500こえる、マスターは2500こえるときだけ） */
+    /** そのリーグで使う意味があるか。
+     *  進化前でCP上限まで届かないやつは、そのリーグでは進化させて使うから数えない（サルノリのSLとか） */
     public boolean useful(int mi, int a, int d, int h, int league, int maxIdx) {
         int top = cp(mons[mi], a, d, h, maxIdx);
-        if (league == 1) return top > 1500;
-        if (league == 3) return top > 2500;
-        if (league == 2) return mons[mi].kids.length > 0 && !hasParent[mi]; // リトルは進化前だけ
-        return true;
+        boolean last = mons[mi].kids.length == 0; // 最終進化（これ以上進化しない）
+        switch (league) {
+            case 0: return top > 500 && (last || top >= 1350);
+            case 1: return top > 1500 && (last || top >= 2250);
+            case 2: return !last && !hasParent[mi];   // リトルは進化前だけ
+            default: return last && top > 2500;       // マスターは最終進化だけ
+        }
     }
 
     /** 自分と進化先ぜんぶ */
