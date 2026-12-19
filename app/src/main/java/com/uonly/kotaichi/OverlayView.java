@@ -162,7 +162,7 @@ public class OverlayView extends View {
             txt.setTextSize(10 * dp);
             float tagW = txt.measureText(ce.league) + 8 * dp;
             float start = mid - (rankW + tagW + 4 * dp) / 2;
-            int tc = ce.league.equals("SL") ? Color.rgb(78, 168, 255) : ce.league.equals("HL") ? Color.rgb(255, 201, 64) : Color.rgb(255, 126, 182);
+            int tc = ce.league.equals("SL") ? Color.rgb(78, 168, 255) : ce.league.equals("HL") ? Color.rgb(255, 201, 64) : ce.league.equals("ML") ? Color.rgb(190, 140, 255) : Color.rgb(255, 126, 182);
             tag.setColor(tc);
             c.drawRoundRect(new RectF(start, cy0 + 26 * dp, start + tagW, cy0 + 40 * dp), 4 * dp, 4 * dp, tag);
             txt.setColor(Color.rgb(10, 20, 40));

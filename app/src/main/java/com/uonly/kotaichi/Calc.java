@@ -9,8 +9,8 @@ import java.util.Map;
 /** 個体値・CP・PvPランクの計算（Androidの機能はつかってない） */
 public final class Calc {
 
-    public static final int[] CAPS = {1500, 2500, 500};
-    public static final String[] LEAGUE = {"SL", "HL", "LC"};
+    public static final int[] CAPS = {1500, 2500, 500, 100000};
+    public static final String[] LEAGUE = {"SL", "HL", "LC", "ML"};
 
     public static final class Mon {
         public final String name, form;
@@ -35,6 +35,7 @@ public final class Calc {
     }
 
     public final Mon[] mons;
+    private boolean[] hasParent;
     public final double[] cpm;
     /** 名前(カタカナ) → 番号たち */
     public final Map<String, List<Integer>> byName = new HashMap<>();
@@ -51,6 +52,8 @@ public final class Calc {
             mons[i] = new Mon((String) r.get(0), (String) r.get(1), num(r.get(2)), num(r.get(3)), num(r.get(4)), num(r.get(5)), kids);
             byName.computeIfAbsent(Kana.norm(mons[i].name), x -> new ArrayList<>()).add(i);
         }
+        hasParent = new boolean[mons.length];
+        for (Mon m : mons) for (int k : m.kids) hasParent[k] = true;
         List<?> c = (List<?>) Json.parse(cpmJson);
         cpm = new double[c.size()];
         for (int i = 0; i < cpm.length; i++) cpm[i] = ((Number) c.get(i)).doubleValue();
@@ -135,6 +138,15 @@ public final class Calc {
         double c = cpm[r.lvIdx];
         r.atkStat = (m.atk + a) * c; r.defStat = (m.def + d) * c; r.hpStat = hp(m, h, r.lvIdx);
         return r;
+    }
+
+    /** そのリーグで使う意味があるか（ハイパーは1500こえる、マスターは2500こえるときだけ） */
+    public boolean useful(int mi, int a, int d, int h, int league, int maxIdx) {
+        int top = cp(mons[mi], a, d, h, maxIdx);
+        if (league == 1) return top > 1500;
+        if (league == 3) return top > 2500;
+        if (league == 2) return mons[mi].kids.length > 0 && !hasParent[mi]; // リトルは進化前だけ
+        return true;
     }
 
     /** 自分と進化先ぜんぶ */

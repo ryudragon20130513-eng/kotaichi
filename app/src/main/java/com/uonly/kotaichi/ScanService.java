@@ -656,6 +656,8 @@ public class ScanService extends Service {
                 if (bs == null) { log("バーが読めなかった"); continue; }
                 fb = new Object[]{st, bs};
             }
+            Frame f = (Frame) fb[0];
+            int[] bars = (int[]) fb[1];
             // 2) 名前・CP・HPを読む
             Parser.Reading rd = ocrTop(f);
             px = f.px;
@@ -979,9 +981,10 @@ public class ScanService extends Service {
         int maxIdx = maxIdx(), floor = floor();
         String[] best = null; int bestWorst = Integer.MAX_VALUE;
         Calc.Cand c0 = cands.get(0);
-        for (int m : calc.family(c0.mon)) for (int L = 0; L < 3; L++) {
+        for (int m : calc.family(c0.mon)) for (int L = 0; L < Calc.CAPS.length; L++) {
             int lo = Integer.MAX_VALUE, hi = 0; boolean ok = true;
             for (Calc.Cand c : cands) {
+                if (!calc.useful(m, c.a, c.d, c.h, L, maxIdx)) { ok = false; break; }
                 Calc.Result r = calc.eval(m, c.a, c.d, c.h, L, maxIdx, floor);
                 if (r == null) { ok = false; break; }
                 lo = Math.min(lo, r.rank); hi = Math.max(hi, r.rank);
@@ -1003,7 +1006,7 @@ public class ScanService extends Service {
     }
 
     private static boolean hasTag(String name) {
-        return name != null && (name.contains("位") || name.matches(".*(SL|HL|LC)\\d.*"));
+        return name != null && (name.contains("位") || name.matches(".*(SL|HL|LC|ML)\\d.*"));
     }
 
     /** ポケGOの名前は12文字まで */
@@ -1089,7 +1092,8 @@ public class ScanService extends Service {
         int maxIdx = maxIdx(), floor = floor();
         List<Object[]> all = new ArrayList<>();
         for (int m : calc.family(c.mon))
-            for (int L = 0; L < 3; L++) {
+            for (int L = 0; L < Calc.CAPS.length; L++) {
+                if (!calc.useful(m, c.a, c.d, c.h, L, maxIdx)) continue;
                 Calc.Result r = calc.eval(m, c.a, c.d, c.h, L, maxIdx, floor);
                 if (r != null) all.add(new Object[]{m, L, r});
             }
