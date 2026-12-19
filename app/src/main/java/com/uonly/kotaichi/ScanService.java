@@ -65,6 +65,7 @@ public class ScanService extends Service {
     private WindowManager.LayoutParams lp;
     private TextRecognizer recognizer;
     private Calc calc;
+    private Vision vision;
     private int W, H, dpi;
 
     private volatile int[] mask = null;
@@ -77,7 +78,11 @@ public class ScanService extends Service {
     private List<Integer> lastMons = new ArrayList<>();
     private int lastCp = -1, lastHp = -1;
 
-    // 候補
+    // 見た目でえらんだポケモンの候補（いい順）
+    private final List<Integer> species = new ArrayList<>();
+    private int speciesIdx = 0, curCp = -1, curHp = -1;
+
+    // 個体値の候補
     private final List<Calc.Cand> cands = new ArrayList<>();
     private boolean exact = false;
     private int candIdx = 0;
@@ -125,6 +130,7 @@ public class ScanService extends Service {
 
     private void setup(int code, Intent data) throws Exception {
         calc = new Calc(asset("data.json"), asset("cpm.json"));
+        try (InputStream in = getAssets().open("refs.bin")) { vision = new Vision(new java.io.BufferedInputStream(in)); }
         wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
         DisplayMetrics dm = new DisplayMetrics();
         wm.getDefaultDisplay().getRealMetrics(dm);
@@ -184,6 +190,12 @@ public class ScanService extends Service {
             @Override public void onPrev() { if (!cands.isEmpty()) { candIdx = (candIdx - 1 + cands.size()) % cands.size(); bg.post(() -> showCand()); } }
             @Override public void onNext() { if (!cands.isEmpty()) { candIdx = (candIdx + 1) % cands.size(); bg.post(() -> showCand()); } }
             @Override public void onStop() { stopSelf(); }
+            @Override public void onSpecies() {
+                if (species.size() > 1) bg.post(() -> {
+                    speciesIdx = (speciesIdx + 1) % species.size();
+                    setSpecies(species.get(speciesIdx));
+                });
+            }
             @Override public void onToggle() {
                 ov.setCollapsed(!ov.isCollapsed());
                 lp.width = ov.wantWidth(W); lp.height = ov.wantHeight(); clampPos();
@@ -311,7 +323,7 @@ public class ScanService extends Service {
 
         if (bars != null) {
             // 評価画面：バーで個体値がきまる
-            List<Integer> mons = !rd.mons.isEmpty() ? rd.mons : lastMons;
+            List<Integer> mons = !lastMons.isEmpty() ? lastMons : rd.mons;
             int cpv = rd.cp > 0 ? rd.cp : lastCp;
             int hpv = rd.hp > 0 ? rd.hp : -1;
             if (mons.isEmpty()) { ui(() -> ov.showMessage("個体値は " + bars[0] + "/" + bars[1] + "/" + bars[2] + "\n先にポケモンの画面を見せると名前がわかるよ")); return; }
@@ -321,24 +333,58 @@ public class ScanService extends Service {
             }
             if (found.isEmpty()) for (int mi : mons) found.add(new Calc.Cand(mi, bars[0], bars[1], bars[2], -1));
             exact = true;
+            species.clear();
         } else if (rd.ok()) {
-            lastMons = rd.mons; lastCp = rd.cp; lastHp = rd.hp;
-            for (int mi : rd.mons) found.addAll(calc.search(mi, rd.cp, rd.hp, 100));
-            exact = false;
-            if (found.isEmpty()) {
-                final String nm = calc.mons[rd.mons.get(0)].name;
-                ui(() -> ov.showMessage(nm + " CP" + rd.cp + " HP" + rd.hp + "\n読みまちがいかも…もう一回うつしてみて"));
-                return;
+            // 見た目で決める（そのCPとHPになれるポケモンの中から）
+            List<Integer> fe = calc.feasible(rd.cp, rd.hp, 100);
+            int ct = Vision.cardTop(px, W, H);
+            int y0 = rd.cpBottom > 0 ? rd.cpBottom + H / 200 : (int) (H * 0.10);
+            int y1 = ct > 0 ? ct - 16 * W / 1080 : (int) (H * 0.40);
+            float[] f = y1 - y0 > H * 0.08 ? Vision.feature(px, W, H, y0, y1) : null;
+            List<Integer> order = new ArrayList<>();
+            if (f != null) for (Vision.Guess g : vision.rank(f, fe)) order.add(g.mon);
+            if (order.isEmpty()) {
+                for (int mi : rd.mons) if (fe.contains(mi)) order.add(mi);
+                if (order.isEmpty()) {
+                    ui(() -> ov.showMessage("ポケモンが見えない…\nパネルがかぶってたら動かしてね"));
+                    return;
+                }
+            } else if (!rd.mons.isEmpty()) {
+                // 見た目の上位3つでまよってる時だけ、名前で決める
+                for (int k = 0; k < Math.min(3, order.size()); k++) {
+                    if (rd.mons.contains(order.get(k))) { order.add(0, order.remove(k)); break; }
+                }
             }
+            species.clear();
+            for (int k = 0; k < Math.min(5, order.size()); k++) species.add(order.get(k));
+            speciesIdx = 0; curCp = rd.cp; curHp = rd.hp;
+            lastCp = rd.cp; lastHp = rd.hp;
+            exact = false;
+            setSpecies(species.get(0));
+            return;
         } else {
             String why;
-            if (rd.cp > 0 && rd.mons.isEmpty()) why = "名前が読めない…\nニックネームだと読めないよ";
-            else if (rd.cp > 0 && rd.hp < 0) why = "HPが読めない…\nパネルがHPにかぶってたら動かしてね";
+            if (rd.cp > 0 && rd.hp < 0) why = "HPが読めない…\nパネルがHPにかぶってたら動かしてね";
             else why = "ポケモンの画面をひらいてね";
             ui(() -> ov.showMessage(why));
             return;
         }
-        // ならべる：その中でいちばんいいランクが上の順
+        sortAndShow(found);
+    }
+
+    /** このポケモンだとしたときの個体値の候補をだす */
+    private void setSpecies(int mi) {
+        lastMons = new ArrayList<>(Collections.singletonList(mi));
+        List<Calc.Cand> found = calc.search(mi, curCp, curHp, 100);
+        if (found.isEmpty()) {
+            final String nm = calc.mons[mi].full();
+            ui(() -> ov.showMessage(nm + " CP" + curCp + " HP" + curHp + "\n読みまちがいかも…もう一回うつしてみて"));
+            return;
+        }
+        sortAndShow(found);
+    }
+
+    private void sortAndShow(List<Calc.Cand> found) {
         final int maxIdx = maxIdx(), floor = floor();
         List<Object[]> scored = new ArrayList<>();
         for (Calc.Cand c : found) scored.add(new Object[]{c, bestRank(c, maxIdx, floor)});
@@ -388,7 +434,7 @@ public class ScanService extends Service {
         int cpNow = c.lvIdx >= 0 ? calc.cp(me, c.a, c.d, c.h, c.lvIdx) : lastCp;
         String title = me.full() + "  " + c.a + "/" + c.d + "/" + c.h + "  CP" + cpNow
                 + (c.lvIdx >= 0 ? "  PL" + lvText(c.lv()) : "");
-        String sub = exact ? "" : (cands.size() == 1 ? "1こだけ" : "評価でけってい");
+        String sub = exact ? "評価で決定" : (species.size() > 1 ? "ちがう?→名前タップ" : "");
         final int idx = candIdx, n = cands.size();
         ui(() -> ov.showData(title, sub, cells, idx, exact && n == 1 ? 1 : n));
     }

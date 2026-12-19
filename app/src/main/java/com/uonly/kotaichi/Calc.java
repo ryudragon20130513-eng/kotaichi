@@ -160,6 +160,25 @@ public final class Calc {
         return res;
     }
 
+    /** そのCPとHPになれるポケモンぜんぶ */
+    public List<Integer> feasible(int cpv, int hpv, int maxIdx) {
+        List<Integer> out = new ArrayList<>();
+        for (int mi = 0; mi < mons.length; mi++) {
+            Mon m = mons[mi];
+            boolean ok = false;
+            for (int i = 0; i <= maxIdx && !ok; i++) {
+                for (int h = 0; h < 16 && !ok; h++) {
+                    if (hp(m, h, i) != hpv) continue;
+                    if (cp(m, 0, 0, h, i) > cpv || cp(m, 15, 15, h, i) < cpv) continue;
+                    for (int a = 0; a < 16 && !ok; a++) for (int d = 0; d < 16; d++)
+                        if (cp(m, a, d, h, i) == cpv) { ok = true; break; }
+                }
+            }
+            if (ok) out.add(mi);
+        }
+        return out;
+    }
+
     /** CPと個体値からLvをさがす（評価画面用）。見つからなければ -1 */
     public int levelFor(int mi, int a, int d, int h, int cpv, int hpv) {
         Mon m = mons[mi];

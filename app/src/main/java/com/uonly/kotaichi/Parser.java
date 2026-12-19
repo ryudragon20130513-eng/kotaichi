@@ -19,10 +19,10 @@ final class Parser {
     }
 
     static final class Reading {
-        int cp = -1, hp = -1;
+        int cp = -1, hp = -1, cpBottom = -1;
         List<Integer> mons = new ArrayList<>();
         String rawName = "";
-        boolean ok() { return cp > 0 && hp > 0 && !mons.isEmpty(); }
+        boolean ok() { return cp > 0 && hp > 0; }
     }
 
     private static final Pattern HP_RE = Pattern.compile("(\\d{1,3})/(\\d{1,3})H?P?");
@@ -37,7 +37,7 @@ final class Parser {
             int k = t.indexOf("CP");
             if (k >= 0) {
                 int v = digits(t.substring(k + 2));
-                if (v >= 10 && v <= 9999 && ln.hgt() > bestH) { R.cp = v; bestH = ln.hgt(); }
+                if (v >= 10 && v <= 9999 && ln.hgt() > bestH) { R.cp = v; bestH = ln.hgt(); R.cpBottom = ln.b; }
             }
         }
         if (R.cp < 0) { // 「CP」が読めなくて数字だけのとき
@@ -46,7 +46,7 @@ final class Parser {
                 String t = up(ln.text);
                 if (!t.matches("[0-9OILSBZ|]{2,4}")) continue;
                 int v = digits(t);
-                if (v >= 10 && ln.hgt() > bestH && ln.hgt() > H * 0.015) { R.cp = v; bestH = ln.hgt(); }
+                if (v >= 10 && ln.hgt() > bestH && ln.hgt() > H * 0.015) { R.cp = v; bestH = ln.hgt(); R.cpBottom = ln.b; }
             }
         }
         // ---- HP ----

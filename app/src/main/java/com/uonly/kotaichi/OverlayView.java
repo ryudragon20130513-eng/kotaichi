@@ -19,6 +19,7 @@ public class OverlayView extends View {
         void onNext();
         void onStop();
         void onToggle();
+        void onSpecies();
     }
 
     public static final class Cell { public String name = "", league = "", rank = "", cp = ""; public int rankNum; }
@@ -188,7 +189,7 @@ public class OverlayView extends View {
         if (listener == null) return;
         if (collapsed) { listener.onToggle(); return; }
         float w = getWidth();
-        if (y > 30 * dp) return;
+        if (y > 30 * dp) { if (cells != null && y < 52 * dp) listener.onSpecies(); return; }
         if (x < w * 0.25f) listener.onToggle();
         else if (x > w - 60 * dp) listener.onStop();
         else if (candCount > 1 && x < w * 0.5f) listener.onPrev();
