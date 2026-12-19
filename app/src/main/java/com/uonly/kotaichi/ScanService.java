@@ -33,6 +33,7 @@ import android.view.View;
 import android.view.WindowManager;
 import android.widget.Toast;
 
+import com.google.android.gms.tasks.Tasks;
 import com.google.mlkit.vision.common.InputImage;
 import com.google.mlkit.vision.text.Text;
 import com.google.mlkit.vision.text.TextRecognition;
@@ -215,8 +216,7 @@ public class ScanService extends Service {
                 }
                 auto = !auto;
                 ov.setAuto(auto);
-                if (auto) bg.post(() -> { failCount = 0; stallCount = 0; autoBusy = false; autoState = ST_IDLE; afterDetail(lastRead); });
-                else bg.post(() -> { autoState = ST_IDLE; pending = null; });
+                if (auto) startRunner();
             }
             @Override public void onSpecies() {
                 if (species.size() > 1) bg.post(() -> {
@@ -262,6 +262,7 @@ public class ScanService extends Service {
     };
 
     private void step() {
+        if (runner != null) return; // 自動中は自動のほうが画面を見る
         Image img = reader.acquireLatestImage();
         if (img == null) return;
         Bitmap bmp;
@@ -485,7 +486,243 @@ public class ScanService extends Service {
         ui(() -> ov.showData(title, sub, new OverlayView.Cell[0], 0, 1));
     }
 
-    // ================= 自動モード =================
+
+    // ================= 自動（決まった場所をパッとおす版） =================
+    // 場所（1080x2340の画面で見た位置を割合にしたもの）
+    private static final float MEDAL_X = 0.861f, MEDAL_Y = 0.842f;   // 評価のメダル（右下の1個上）
+    private static final float LEADER_X = 0.70f, LEADER_Y = 0.74f;   // 評価をとじる：下のキャラクター
+    private static final float STAR_X = 0.903f, STAR_Y = 0.077f;     // ☆
+    private static final float OK_X = 0.50f, OK_Y = 0.538f;          // ニックネームのOK
+    private static final float SWIPE_Y = 0.28f;
+
+    private volatile Thread runner = null;
+
+    private void startRunner() {
+        if (runner != null) return;
+        Thread th = new Thread(() -> {
+            try { runLoop(); }
+            catch (InterruptedException ignored) { }
+            catch (Exception e) { log("エラー: " + e); }
+            finally {
+                runner = null;
+                if (auto) { auto = false; ui(() -> ov.setAuto(false)); }
+                changed = true; prevSig = null;
+            }
+        }, "auto");
+        runner = th;
+        th.start();
+    }
+
+    private static final class Frame { int[] px; Bitmap bmp; }
+
+    private Frame lastFrame = null;
+
+    /** 今の画面（新しいのがなければさっきの） */
+    private Frame grabFrame() {
+        Image img = reader.acquireLatestImage();
+        if (img == null) return lastFrame;
+        Bitmap b;
+        try { b = toBitmap(img); } finally { img.close(); }
+        if (b == null || b.getWidth() != W || b.getHeight() != H) return lastFrame;
+        Frame f = new Frame();
+        f.bmp = b; f.px = new int[W * H];
+        b.getPixels(f.px, 0, W, 0, 0, W, H);
+        lastFrame = f;
+        return f;
+    }
+
+    /** 評価のバーが出てとまるまでまつ。出なければ null */
+    private Object[] waitBars(long timeout) throws InterruptedException {
+        long end = System.currentTimeMillis() + timeout;
+        int[] prev = null;
+        while (System.currentTimeMillis() < end && auto) {
+            Frame f = grabFrame();
+            if (f != null) {
+                int[] b = Bars.read(f.px, W, H, mask);
+                if (b != null && prev != null && java.util.Arrays.equals(b, prev)) return new Object[]{f, b};
+                prev = b;
+            }
+            Thread.sleep(60);
+        }
+        return null;
+    }
+
+    /** 上のほうの見た目（スワイプで変わったか見る用） */
+    private int[] topSig(Frame f) {
+        int gx = 24, gy = 20;
+        int[] s = new int[gx * gy];
+        for (int j = 0; j < gy; j++) {
+            int y = (int) (H * (0.04f + 0.46f * (j + 0.5f) / gy));
+            for (int i = 0; i < gx; i++) {
+                int p = f.px[y * W + (int) ((i + 0.5f) * W / gx)];
+                s[j * gx + i] = (((p >> 16) & 255) * 3 + ((p >> 8) & 255) * 6 + (p & 255)) / 10;
+            }
+        }
+        return s;
+    }
+
+    /** パネルの下にかくれてても、パネルをすりぬけておす */
+    private void tapThrough(float x, float y) throws InterruptedException {
+        AutoService a = AutoService.inst;
+        if (a == null) return;
+        int[] m = mask;
+        boolean under = m != null && x >= m[0] && x <= m[2] && y >= m[1] && y <= m[3];
+        if (under) { setTouchable(false); Thread.sleep(60); }
+        a.tap(x, y);
+        if (under) { Thread.sleep(250); setTouchable(true); }
+    }
+
+    private void setTouchable(boolean on) {
+        main.post(() -> {
+            if (ov == null) return;
+            if (on) lp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            else lp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            try { wm.updateViewLayout(ov, lp); } catch (Exception ignored) { }
+        });
+    }
+
+    private Parser.Reading ocrTop(Frame f) throws Exception {
+        Bitmap top = Bitmap.createBitmap(f.bmp, 0, 0, W, (int) (H * 0.56f));
+        int[] m = mask;
+        if (m != null) {
+            top = top.copy(Bitmap.Config.ARGB_8888, true);
+            Canvas c = new Canvas(top);
+            Paint p = new Paint(); p.setColor(Color.BLACK);
+            c.drawRect(new Rect(m[0], m[1], m[2], m[3]), p);
+        }
+        Text text = Tasks.await(recognizer.process(InputImage.fromBitmap(top, 0)));
+        List<Parser.Line> lines = new ArrayList<>();
+        for (Text.TextBlock b : text.getTextBlocks())
+            for (Text.Line l : b.getLines()) {
+                Rect r = l.getBoundingBox();
+                if (r != null) lines.add(new Parser.Line(l.getText(), r.left, r.top, r.right, r.bottom));
+            }
+        return Parser.parse(lines, W, H, calc);
+    }
+
+    private void runLoop() throws Exception {
+        AutoService a = AutoService.inst;
+        int noChange = 0, fails = 0;
+        log("自動スタート");
+        while (auto) {
+            a = AutoService.inst;
+            if (a == null) { log("自動操作の許可がない"); return; }
+            // 1) 評価画面にする
+            Object[] fb = waitBars(350);
+            if (fb == null) {
+                tapThrough(MEDAL_X * W, MEDAL_Y * H);
+                log("メダルをタップ");
+                fb = waitBars(2500);
+                if (fb == null) {
+                    ui(() -> ov.flash("評価がひらけない…ポケモンの画面にしてね"));
+                    log("評価がひらけなかった");
+                    if (++fails >= 3) { stopAuto("評価がひらけないから止めたよ"); return; }
+                    continue;
+                }
+            }
+            Frame f = (Frame) fb[0];
+            int[] bars = (int[]) fb[1];
+            // 2) 名前・CP・HPを読む
+            Parser.Reading rd = ocrTop(f);
+            px = f.px;
+            List<Integer> sp = determineSpecies(rd, true);
+            if (sp.isEmpty() || rd.hp <= 0) {
+                log("ポケモンがわからない（CP" + rd.cp + " HP" + rd.hp + "）→ 次へ");
+                ui(() -> ov.flash("読めなかった → 次へ"));
+                if (++fails >= 5) { stopAuto("読めないのがつづいたから止めたよ"); return; }
+            } else {
+                fails = 0;
+                species.clear(); species.addAll(sp); speciesIdx = 0;
+                lastBars = bars; lastCp = rd.cp; lastHp = rd.hp;
+                lastFrags = rd.cp > 0 ? new ArrayList<>() : rd.cpFrags;
+                showExact(sp.get(0));
+                int thr = prefs().getInt("thr", 100), act = prefs().getInt("act", 0);
+                String[] tag = judge(thr);
+                Calc.Mon mon = calc.mons[sp.get(0)];
+                log(mon.full() + " " + bars[0] + "/" + bars[1] + "/" + bars[2] + " → " + (tag != null ? tag[1] : thr + "位以内じゃない"));
+                if (tag != null) {
+                    doFast(a, f, rd, tag, act, mon);
+                    if (!auto) return;
+                    // 評価をひらきなおしてから次へ
+                    tapThrough(MEDAL_X * W, MEDAL_Y * H);
+                    if (waitBars(2500) == null) log("ひらきなおせなかった");
+                }
+            }
+            // 3) 評価画面のまま横にスワイプして次のポケモン
+            Frame before = grabFrame();
+            int[] s0 = before != null ? topSig(before) : null;
+            a.swipe(W * 0.85f, H * SWIPE_Y, W * 0.15f, H * SWIPE_Y, 200);
+            boolean moved = false;
+            long end = System.currentTimeMillis() + 1500;
+            Thread.sleep(250);
+            while (System.currentTimeMillis() < end && auto) {
+                Frame g = grabFrame();
+                if (g != null && s0 != null && sigDiff(topSig(g), s0) > 8) { moved = true; break; }
+                Thread.sleep(60);
+            }
+            if (!moved) {
+                if (++noChange >= 2) { stopAuto("最後まで見たかも。自動を止めたよ"); return; }
+            } else noChange = 0;
+        }
+    }
+
+    /** 条件に入ったポケモン：評価をとじて ☆ と 名前 */
+    private void doFast(AutoService a, Frame f, Parser.Reading rd, String[] tag, int act, Calc.Mon mon) throws Exception {
+        tapThrough(LEADER_X * W, LEADER_Y * H); // 下のキャラクターをタップでとじる
+        log("評価をとじた");
+        Thread.sleep(450);
+        if (act == 0 || act == 2) {
+            Frame g = grabFrame();
+            if (g != null && starFilled(g.px, (int) (STAR_X * W), (int) (STAR_Y * H))) log("☆はもうついてた");
+            else {
+                tapThrough(STAR_X * W, STAR_Y * H);
+                Thread.sleep(350);
+                Frame g2 = grabFrame();
+                if (g2 == null || !starFilled(g2.px, (int) (STAR_X * W), (int) (STAR_Y * H))) {
+                    tapThrough(0.895f * W, 0.082f * H);
+                    Thread.sleep(350);
+                    g2 = grabFrame();
+                }
+                boolean ok = g2 != null && starFilled(g2.px, (int) (STAR_X * W), (int) (STAR_Y * H));
+                log(ok ? "☆ついた" : "☆つけれなかった");
+                ui(() -> ov.flash(ok ? "☆つけた " + tag[1] : "☆つけれなかった…"));
+            }
+        }
+        if ((act == 1 || act == 2) && rd.nameRect != null && isPlainName(rd.nameText, mon.name)) {
+            String newName = makeName(mon.name, tag[2]);
+            int[] nr = rd.nameRect;
+            tapThrough((nr[0] + nr[2]) / 2f, (nr[1] + nr[3]) / 2f);
+            Thread.sleep(700); // キーボードが出るまで
+            String res = a.typeAndOk(newName);
+            Thread.sleep(300);
+            boolean dialog = okDialogShown();
+            if (dialog) { tapThrough(OK_X * W, OK_Y * H); Thread.sleep(500); }
+            log("名前: " + newName + " → " + res + (dialog ? " → OKをタップ" : " → OKの画面がない"));
+            ui(() -> ov.flash("名前→" + newName));
+        } else if (act == 1 || act == 2) {
+            log("名前はかえない（" + rd.nameText + "）");
+        }
+    }
+
+    /** ニックネームの画面（白い入力らん＋緑のOK）が出てるか */
+    private boolean okDialogShown() {
+        Frame g = grabFrame();
+        if (g == null) return false;
+        int okL = g.px[(int) (OK_Y * H) * W + (int) (0.30f * W)], okR = g.px[(int) (OK_Y * H) * W + (int) (0.70f * W)];
+        int field = g.px[(int) (0.446f * H) * W + (int) (0.80f * W)];
+        return greenish(okL) && greenish(okR) && bright(field);
+    }
+
+    private static boolean greenish(int p) {
+        int r = (p >> 16) & 255, g = (p >> 8) & 255, b = p & 255;
+        return g > 170 && g > r + 15 && g > b;
+    }
+
+    private static boolean bright(int p) {
+        return ((p >> 16) & 255) > 225 && ((p >> 8) & 255) > 225 && (p & 255) > 215;
+    }
+
+    // ================= 自動モード（古いほう・手動の評価用） =================
     private static final int ST_IDLE = 0, ST_MENU = 1, ST_APPRAISE = 2, ST_RETURN = 3;
     private int autoState = ST_IDLE;
     private String[] pending = null; // 評価のあとにやること
@@ -528,6 +765,7 @@ public class ScanService extends Service {
 
     /** ポケモンの画面を読みおわったとき。rd が null なら読めなかった */
     private void afterDetail(Parser.Reading rd) {
+        if (runner != null) return;
         if (!auto || autoBusy) return;
         AutoService a = AutoService.inst;
         if (a == null) { auto = false; ui(() -> ov.setAuto(false)); return; }
@@ -568,6 +806,7 @@ public class ScanService extends Service {
 
     /** 評価画面を読みおわったとき */
     private void onAppraisal() {
+        if (runner != null) return;
         if (!auto) return;
         AutoService a = AutoService.inst;
         if (a == null || cands.isEmpty()) return;

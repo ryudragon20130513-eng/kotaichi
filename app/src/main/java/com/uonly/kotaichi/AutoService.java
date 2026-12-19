@@ -59,11 +59,9 @@ public class AutoService extends AccessibilityService {
             ok = edit.performAction(AccessibilityNodeInfo.ACTION_PASTE);
             if (!ok) return "文字を入れれない";
         }
-        AccessibilityNodeInfo okBtn = findButton(new String[]{"OK", "ＯＫ", "完了", "決定", "Done", "確定"});
-        if (okBtn != null) { okBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK); return "OK(ボタン)"; }
         if (Build.VERSION.SDK_INT >= 30) {
             edit.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId());
-            return "OK(決定キー)";
+            return "OK(入れた)";
         }
         return "OK(決定はおしてない)";
     }
