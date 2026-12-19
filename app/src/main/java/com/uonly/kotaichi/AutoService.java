@@ -41,20 +41,31 @@ public class AutoService extends AccessibilityService {
                 .addStroke(new GestureDescription.StrokeDescription(p, 0, ms)).build(), null, null);
     }
 
-    /** 今ひらいてる入力らんに文字を入れて決定する。できたら true */
-    public boolean typeAndOk(String text) {
+    /** 今ひらいてる入力らんに文字を入れて決定する。結果を文字でかえす（OK… ならできた） */
+    public String typeAndOk(String text) {
         AccessibilityNodeInfo edit = findEditable();
-        if (edit == null) return false;
+        if (edit == null) return "入力らんが見つからない";
         Bundle b = new Bundle();
         b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
         boolean ok = edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b);
-        if (!ok) return false;
-        // OKボタンをさがす。なければキーボードの決定
-        AccessibilityNodeInfo okBtn = findButton(new String[]{"OK", "ＯＫ", "完了", "決定", "Done"});
-        if (okBtn != null) okBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK);
-        else if (Build.VERSION.SDK_INT >= 30)
+        if (!ok) {
+            // 文字を入れれないとき：はりつけでためす
+            android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("name", text));
+            Bundle sel = new Bundle();
+            sel.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0);
+            sel.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, edit.getText() == null ? 0 : edit.getText().length());
+            edit.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, sel);
+            ok = edit.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+            if (!ok) return "文字を入れれない";
+        }
+        AccessibilityNodeInfo okBtn = findButton(new String[]{"OK", "ＯＫ", "完了", "決定", "Done", "確定"});
+        if (okBtn != null) { okBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK); return "OK(ボタン)"; }
+        if (Build.VERSION.SDK_INT >= 30) {
             edit.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId());
-        return true;
+            return "OK(決定キー)";
+        }
+        return "OK(決定はおしてない)";
     }
 
     private AccessibilityNodeInfo findEditable() {

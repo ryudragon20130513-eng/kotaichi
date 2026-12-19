@@ -56,6 +56,13 @@ public class ScanService extends Service {
     public static final String ACTION_CALIB = "com.uonly.kotaichi.CALIB";
     public static volatile boolean running = false;
 
+    // 自動モードの記録（アプリの「ログを見る」で見れる）
+    public static final java.util.ArrayDeque<String> LOG = new java.util.ArrayDeque<>();
+    public static void log(String s) {
+        String line = new java.text.SimpleDateFormat("HH:mm:ss", Locale.ROOT).format(new java.util.Date()) + " " + s;
+        synchronized (LOG) { LOG.addLast(line); while (LOG.size() > 120) LOG.removeFirst(); }
+    }
+
     private MediaProjection projection;
     private VirtualDisplay display;
     private ImageReader reader;
@@ -389,6 +396,12 @@ public class ScanService extends Service {
                 lastRead = null; afterDetail(null);
                 return;
             }
+            if (auto && autoState == ST_RETURN && !cands.isEmpty()) {
+                // 評価から戻ってきた：さっきの個体値のまま☆・名前をやる
+                lastRead = rd;
+                afterDetail(rd);
+                return;
+            }
             species.clear(); species.addAll(sp); speciesIdx = 0;
             lastMons = new ArrayList<>(Collections.singletonList(sp.get(0)));
             lastCp = rd.cp; lastHp = rd.hp;
@@ -496,6 +509,7 @@ public class ScanService extends Service {
             } else if (st == ST_APPRAISE && !triedMenu && a != null) {
                 // メダルで評価がひらかなかった → メニューからためす
                 triedMenu = true;
+                log("メダルでひらかない → メニューをためす");
                 a.tap(W * 0.861f, H * 0.940f);
                 autoState = ST_MENU;
                 armTimeout(4000);
@@ -503,8 +517,10 @@ public class ScanService extends Service {
                 // メニューか評価がひらけなかった → もどって次へ
                 if (a != null) a.back();
                 ui(() -> ov.flash("評価がひらけなかった。次へ"));
+                log("評価がひらけなかった");
                 bg.postDelayed(() -> { autoState = ST_IDLE; if (auto) swipeNext(); }, 900);
             } else if (st == ST_RETURN) {
+                log("戻ったあとの画面が読めなかった");
                 autoState = ST_IDLE; pending = null; swipeNext();
             }
         }, ms);
@@ -526,6 +542,7 @@ public class ScanService extends Service {
             // 評価から帰ってきた → ☆と名前をやって次へ
             ++stateToken;
             autoState = ST_IDLE;
+            log("ポケモンの画面に戻った");
             doActions(rd, pending);
             pending = null;
             return;
@@ -543,6 +560,7 @@ public class ScanService extends Service {
             if (!auto) return;
             triedMenu = false; inAppraisal = false;
             a.tap(mx, my);
+            log("メダルをタップ → 評価まち");
             autoState = ST_APPRAISE;
             armTimeout(3500);
         }, 120);
@@ -559,20 +577,22 @@ public class ScanService extends Service {
         lastKey = key; lastKeyAt = System.currentTimeMillis();
         ++stateToken;
         failCount = 0; stallCount = 0;
-        pending = judge(prefs().getInt("thr", 100));
-        int act = prefs().getInt("act", 0);
+        int thr = prefs().getInt("thr", 100);
+        pending = judge(thr);
+        log("評価: " + calc.mons[c.mon].full() + " " + c.a + "/" + c.d + "/" + c.h + " → " + (pending != null ? pending[1] + "（" + thr + "位以内）" : thr + "位以内じゃない"));
         if (pending == null) {
             // 条件に入ってない → 評価画面のまま右の▶で次へ（もどらないからはやい）
             inAppraisal = true;
             autoState = ST_APPRAISE;
-            bg.postDelayed(() -> { if (auto) { a.tap(W * 0.958f, H * 0.80f); armTimeout(3500); } }, 120);
+            ui(() -> ov.flash("条件外 → 次へ"));
+            bg.postDelayed(() -> { if (auto) { a.tap(W * 0.958f, H * 0.80f); log("▶で次へ"); armTimeout(3500); } }, 120);
             return;
         }
         final String msg = pending[1];
         ui(() -> ov.flash(msg));
         // ☆か名前をやるときは、いったんもどる
         autoState = ST_RETURN;
-        bg.postDelayed(() -> { if (auto) { a.back(); armTimeout(3000); } }, 150);
+        bg.postDelayed(() -> { if (auto) { a.back(); log("戻るをおした"); armTimeout(3000); } }, 150);
     }
 
     private void doActions(Parser.Reading rd, String[] tag) {
@@ -585,24 +605,60 @@ public class ScanService extends Service {
             final float sx = 0.903f * W, sy = 0.077f * H; // ☆はいつも右上
             bg.postDelayed(() -> {
                 if (!auto) return;
-                if (!starFilled((int) sx, (int) sy)) { a.tap(sx, sy); ui(() -> ov.flash("☆つけた " + tag[1])); }
+                if (starFilled(px, (int) sx, (int) sy)) { log("☆はもうついてた"); ui(() -> ov.flash("☆はもうついてた")); return; }
+                a.tap(sx, sy);
+                log("☆をタップ (" + (int) sx + "," + (int) sy + ")");
             }, t);
-            t += 450;
+            t += 600;
+            bg.postDelayed(() -> {
+                if (!auto) return;
+                int[] now = grab();
+                if (now != null && starFilled(now, (int) sx, (int) sy)) { log("☆ついた"); ui(() -> ov.flash("☆つけた " + tag[1])); return; }
+                // ついてない → ちょっとずらしてもう1回
+                float x2 = 0.895f * W, y2 = 0.082f * H;
+                a.tap(x2, y2);
+                log("☆がつかない → もう1回タップ (" + (int) x2 + "," + (int) y2 + ")");
+                bg.postDelayed(() -> {
+                    int[] n2 = grab();
+                    boolean ok = n2 != null && starFilled(n2, (int) sx, (int) sy);
+                    log(ok ? "☆ついた(2回目)" : "☆つけれなかった");
+                    ui(() -> ov.flash(ok ? "☆つけた " + tag[1] : "☆つけれなかった…"));
+                }, 600);
+            }, t);
+            t += 1300;
         }
         if (tag != null && (act == 1 || act == 2) && rd.nameRect != null && !cands.isEmpty()
                 && isPlainName(rd.nameText, calc.mons[cands.get(0).mon].name)) {
             final int[] nr = rd.nameRect;
             final String newName = makeName(calc.mons[cands.get(0).mon].name, tag[2]);
-            bg.postDelayed(() -> { if (auto) a.tap((nr[0] + nr[2]) / 2f, (nr[1] + nr[3]) / 2f); }, t);
+            bg.postDelayed(() -> { if (auto) { a.tap((nr[0] + nr[2]) / 2f, (nr[1] + nr[3]) / 2f); log("名前をタップ"); } }, t);
             t += 900;
             bg.postDelayed(() -> {
                 if (!auto) return;
-                boolean ok = a.typeAndOk(newName);
-                ui(() -> ov.flash(ok ? "名前→" + newName : "名前を入れれなかった"));
+                String res = a.typeAndOk(newName);
+                log("名前: " + newName + " → " + res);
+                boolean ok = res.startsWith("OK");
+                ui(() -> ov.flash(ok ? "名前→" + newName : "名前を入れれなかった（" + res + "）"));
             }, t);
             t += 1200;
         }
+        if (tag != null && (act == 1 || act == 2) && !(rd.nameRect != null && !cands.isEmpty() && isPlainName(rd.nameText, calc.mons[cands.get(0).mon].name)))
+            log("名前はかえない（ニックネームがある/名前の場所がわからない: " + rd.nameText + "）");
         bg.postDelayed(() -> { autoBusy = false; if (auto) swipeNext(); }, t);
+    }
+
+    /** 今の画面をすぐもらう（☆がついたか見る用） */
+    private int[] grab() {
+        try {
+            Image img = reader.acquireLatestImage();
+            if (img == null) return px;
+            Bitmap b;
+            try { b = toBitmap(img); } finally { img.close(); }
+            if (b == null || b.getWidth() != W || b.getHeight() != H) return null;
+            int[] out = new int[W * H];
+            b.getPixels(out, 0, W, 0, 0, W, H);
+            return out;
+        } catch (Exception e) { return null; }
     }
 
     private void swipeNext() {
@@ -623,6 +679,7 @@ public class ScanService extends Service {
     }
 
     private void stopAuto(String msg) {
+        log("自動ストップ: " + msg);
         auto = false; autoBusy = false; autoState = ST_IDLE; pending = null;
         ui(() -> { ov.setAuto(false); ov.flash(msg); });
     }
@@ -667,7 +724,7 @@ public class ScanService extends Service {
         return base + label;
     }
 
-    private boolean starFilled(int x, int y) {
+    private boolean starFilled(int[] px, int x, int y) {
         if (px == null) return false;
         int yellow = 0, r = Math.max(8, W / 70);
         for (int dy = -r; dy <= r; dy += 2) for (int dx = -r; dx <= r; dx += 2) {

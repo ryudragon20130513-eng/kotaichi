@@ -74,6 +74,7 @@ public class MainActivity extends Activity {
         a11yBtn = button("③ 自動操作の許可", v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)), false);
         col.addView(a11yBtn);
         col.addView(text("「インストールしたアプリ」→「こたいちチェッカー（自動）」をオン。オンにできないときは、アプリ情報の右上︙から「制限付き設定を許可」してからやってね", 12, false, Color.rgb(147, 166, 212)));
+        col.addView(button("自動のログを見る（うまくいかないとき）", v -> showLog(), false));
         col.addView(text("何位以内なら", 13, false, Color.WHITE));
         thrRow = row();
         col.addView(thrRow);
@@ -138,12 +139,23 @@ public class MainActivity extends Activity {
         moveTaskToBack(true);
     }
 
+    private void showLog() {
+        StringBuilder sb = new StringBuilder();
+        synchronized (ScanService.LOG) { for (String s : ScanService.LOG) sb.append(s).append('\n'); }
+        if (sb.length() == 0) sb.append("まだ何もないよ。自動を動かしてから見てね");
+        TextView tv = new TextView(this);
+        tv.setText(sb); tv.setTextSize(12); tv.setTextIsSelectable(true);
+        tv.setPadding((int) (16 * dp), (int) (12 * dp), (int) (16 * dp), (int) (12 * dp));
+        ScrollView sv = new ScrollView(this); sv.addView(tv);
+        new android.app.AlertDialog.Builder(this).setTitle("自動のログ").setView(sv).setPositiveButton("とじる", null).show();
+    }
+
     // ---------- 設定のボタン ----------
     private void buildChips() {
         SharedPreferences sp = getSharedPreferences("kotaichi", MODE_PRIVATE);
         chips(lvRow, new int[]{78, 98, 100}, new String[]{"Lv40", "Lv50", "Lv51"}, "maxIdx", sp.getInt("maxIdx", 98));
         chips(floorRow, new int[]{0, 1, 5, 10, 12}, new String[]{"0", "1 交換", "5 親友", "10 レイド", "12 キラ"}, "floor", sp.getInt("floor", 0));
-        chips(thrRow, new int[]{10, 50, 100, 300}, new String[]{"10位", "50位", "100位", "300位"}, "thr", sp.getInt("thr", 100));
+        chips(thrRow, new int[]{10, 50, 100, 300, 4096}, new String[]{"10位", "50位", "100位", "300位", "ぜんぶ"}, "thr", sp.getInt("thr", 100));
         chips(actRow, new int[]{0, 1, 2}, new String[]{"☆をつける", "名前に順位", "りょうほう"}, "act", sp.getInt("act", 0));
     }
 
