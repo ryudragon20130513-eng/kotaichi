@@ -16,6 +16,49 @@ final class Battle {
 
     Battle(Calc calc, MoveDb db) { this.calc = calc; this.db = db; }
 
+    /** 相手のポケモンごとのゲージ（入れかえても試合中はずっと覚えておく） */
+    private static final class Saved {
+        long activeMs; int spent, fastChoice, oppFast; int[] oppCharged; double oa, od;
+    }
+    private final java.util.Map<Integer, Saved> saved = new java.util.HashMap<>();
+    final java.util.List<Integer> seen = new java.util.ArrayList<>(); // この試合で出てきた相手
+
+    /** 新しい試合：ぜんぶ忘れる */
+    void newMatch() {
+        saved.clear(); seen.clear();
+        opp = -1; activeMs = 0; spent = 0; oppAtkStage = oppDefStage = myAtkStage = myDefStage = 0;
+    }
+
+    /** 相手が入れかわった：今のを保存して、前に出てたやつならそのゲージから続ける */
+    void switchOpponent(int mon) {
+        if (mon == opp) return;
+        if (opp >= 0) {
+            Saved s = new Saved();
+            s.activeMs = activeMs; s.spent = spent; s.fastChoice = fastChoice; s.oppFast = oppFast; s.oppCharged = oppCharged;
+            s.oa = oppAtkStage; s.od = oppDefStage;
+            saved.put(opp, s);
+        }
+        if (!seen.contains(mon) && seen.size() >= 3) newMatch(); // 4ひき目＝次の試合
+        if (!seen.contains(mon)) seen.add(mon);
+        Saved s = saved.get(mon);
+        if (s == null) { setOpponent(mon); return; }
+        opp = mon; activeMs = s.activeMs; spent = s.spent; fastChoice = s.fastChoice; oppFast = s.oppFast; oppCharged = s.oppCharged;
+        oppAtkStage = s.oa; oppDefStage = s.od;
+        myAtkStage = myDefStage = 0; // 入れかえるとバフ・デバフは消える
+    }
+
+    /** 画面に出た技の名前が相手のゲージ技なら、その技にいれかえて覚える（読めた技を優先） */
+    void learnCharged(int move) {
+        for (int c : oppCharged) if (c == move) return;
+        boolean can = false;
+        for (int c : db.monCharged[opp]) if (c == move) can = true;
+        if (!can) return;
+        if (oppCharged.length < 2) {
+            int[] n = java.util.Arrays.copyOf(oppCharged, oppCharged.length + 1);
+            n[n.length - 1] = move; oppCharged = n;
+        } else oppCharged = new int[]{move, oppCharged[0]};
+    }
+
     private int recLeague() { return league == 0 ? 0 : league == 1 ? 1 : 2; }
 
     /** 相手が出てきた（入れかわった） */
@@ -68,7 +111,7 @@ final class Battle {
 
     /** 相手がゲージ技をうった */
     void oppUsed(int charged) {
-        spent += db.pvpEnergy[charged];
+        spent += Math.min(db.pvpEnergy[charged], Math.max(0, fastCount() * Math.max(0, oppFast >= 0 ? db.pvpEnergy[oppFast] : 0) - spent));
         double[] b = db.buff[charged];
         if (b[4] >= 0.99) { oppAtkStage += b[0]; oppDefStage += b[1]; myAtkStage += b[2]; myDefStage += b[3]; }
         clampStages();

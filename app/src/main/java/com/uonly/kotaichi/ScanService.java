@@ -720,7 +720,7 @@ public class ScanService extends Service {
             }
             @Override public void onNextFast() { synchronized (battle) { battle.nextFast(); } }
             @Override public void onOppUsed(int i) { synchronized (battle) { if (i < battle.oppCharged.length) battle.oppUsed(battle.oppCharged[i]); } }
-            @Override public void onReset() { synchronized (battle) { if (battle.opp >= 0) battle.setOpponent(battle.opp); } }
+            @Override public void onReset() { synchronized (battle) { battle.newMatch(); } }
             @Override public void onClose() {
                 prefs().edit().putInt("panelMode", 0).apply();
                 applyMode();
@@ -797,9 +797,10 @@ public class ScanService extends Service {
 
     private void runBattle() throws Exception {
         Thread me = Thread.currentThread();
-        long last = System.currentTimeMillis(), lastOcr = 0;
+        long last = System.currentTimeMillis(), lastOcr = 0, lastSeenOpp = 0, lastCharged = 0;
         int[] ref = null;
         boolean visible = false;
+        synchronized (battle) { battle.newMatch(); }
         log("バトルパネル スタート");
         while (battleThread == me && !stopped) {
             Frame f = grabFrame();
@@ -807,38 +808,81 @@ public class ScanService extends Service {
             last = now;
             if (f != null) {
                 if (ref != null) visible = sigDiff(bandSig(f), ref) < 22;
-                if (now - lastOcr > 900) {
+                if (now - lastOcr > 700) {
                     lastOcr = now;
-                    Bitmap top = Bitmap.createBitmap(f.bmp, 0, 0, W, (int) (H * 0.25f));
+                    // 画面ぜんぶを小さくして読む（名前・技の名前・シールドの文字）
+                    Bitmap all = f.bmp;
                     int[] m = mask;
-                    if (m != null && m[1] < H * 0.25f) {
-                        top = top.copy(Bitmap.Config.ARGB_8888, true);
-                        Canvas c = new Canvas(top); Paint p = new Paint(); p.setColor(Color.BLACK);
+                    if (m != null) {
+                        all = all.copy(Bitmap.Config.ARGB_8888, true);
+                        Canvas c = new Canvas(all); Paint p = new Paint(); p.setColor(Color.BLACK);
                         c.drawRect(new Rect(m[0], m[1], m[2], m[3]), p);
                     }
-                    Text text = Tasks.await(recognizer.process(InputImage.fromBitmap(top, 0)));
+                    float sc = 0.6f;
+                    Bitmap small = Bitmap.createScaledBitmap(all, (int) (W * sc), (int) (H * sc), true);
+                    Text text = Tasks.await(recognizer.process(InputImage.fromBitmap(small, 0)));
                     int opp = -1, mine = -1;
+                    boolean shield = false, over = false;
+                    List<Integer> movesSeen = new ArrayList<>();
                     for (Text.TextBlock b : text.getTextBlocks())
                         for (Text.Line l : b.getLines()) {
                             Rect r = l.getBoundingBox();
                             if (r == null) continue;
-                            int mon = monByText(l.getText());
-                            if (mon < 0) continue;
-                            if (r.centerX() > W / 2) { if (opp < 0) opp = mon; } else if (mine < 0) mine = mon;
+                            String s = l.getText();
+                            float cy = r.centerY() / sc, cx = r.centerX() / sc;
+                            if (s.contains("シールド")) shield = true;
+                            if (s.contains("勝ち") || s.contains("負け") || s.contains("引き分け") || s.contains("バトル終了")) over = true;
+                            if (cy < H * 0.25f) {
+                                int mon = monByText(s);
+                                if (mon >= 0) { if (cx > W / 2f) { if (opp < 0) opp = mon; } else if (mine < 0) mine = mon; continue; }
+                            }
+                            String ms = s.replaceAll("[0-9A-Za-z\\s!！/.,:+*-]", "");
+                            if (ms.length() >= 2) { int mv = db.find(ms); if (mv >= 0 && !db.fast[mv]) movesSeen.add(mv); }
                         }
                     synchronized (battle) {
+                        if (over && battle.opp >= 0) { battle.newMatch(); ref = null; log("試合おわり → リセット"); }
                         if (opp >= 0) {
-                            if (opp != battle.opp) { battle.setOpponent(opp); log("相手: " + calc.mons[opp].full()); }
-                            ref = bandSig(f); visible = true;
+                            if (opp != battle.opp) { battle.switchOpponent(opp); log("相手: " + calc.mons[opp].full()); }
+                            ref = bandSig(f); visible = true; lastSeenOpp = now;
                         } else visible = false;
                         if (mine >= 0 && mine != battle.me) { battle.me = mine; battle.myEntry = myBoxEntry(mine, battle.league); }
+                        // ゲージ技が画面に出た → だれがうったか決めて、相手ならゲージをへらす
+                        if (battle.opp >= 0 && !movesSeen.isEmpty() && now - lastCharged > 3500) {
+                            for (int mv : movesSeen) {
+                                boolean oppCan = contains(db.monCharged[battle.opp], mv);
+                                boolean myCan = battle.me >= 0 && contains(myCharged(), mv);
+                                if (oppCan && (shield || !myCan)) {
+                                    battle.learnCharged(mv);
+                                    battle.oppUsed(mv);
+                                    lastCharged = now;
+                                    log("相手が " + db.ja[mv] + " をうった → ゲージ" + battle.energy());
+                                    final String msg = "相手が" + db.ja[mv] + "！";
+                                    main.post(() -> { if (bv != null) { bv.note = msg; } });
+                                    break;
+                                } else if (myCan && !shield) {
+                                    battle.myUsed(mv);
+                                    lastCharged = now;
+                                    log("自分が " + db.ja[mv] + " をうった");
+                                    break;
+                                }
+                            }
+                        }
+                        if (battle.opp >= 0 && now - lastSeenOpp > 25000) { battle.newMatch(); ref = null; }
                     }
                 }
                 synchronized (battle) { if (visible && battle.opp >= 0) battle.activeMs += dt; }
             }
             renderBattle(!visible);
-            Thread.sleep(150);
+            Thread.sleep(120);
         }
+    }
+
+    private static boolean contains(int[] a, int v) { for (int x : a) if (x == v) return true; return false; }
+
+    /** 自分のポケモンのゲージ技（手持ちで読めてたらそれ、なければおぼえられる技） */
+    private int[] myCharged() {
+        if (battle.myEntry != null && battle.myEntry.charged.length > 0) return battle.myEntry.charged;
+        return battle.me >= 0 ? db.monCharged[battle.me] : new int[0];
     }
 
     private void renderBattle(boolean paused) {
@@ -871,7 +915,8 @@ public class ScanService extends Service {
                 if (battle.oppDefStage != 0) sb.append("相手防御").append(sgn(battle.oppDefStage)).append("  ");
                 if (battle.myAtkStage != 0) sb.append("自分攻撃").append(sgn(battle.myAtkStage)).append("  ");
                 if (battle.myDefStage != 0) sb.append("自分防御").append(sgn(battle.myDefStage));
-                stage = sb.toString();
+                if (battle.seen.size() > 1) sb.append("  相手" + battle.seen.size() + "ひき目");
+                stage = sb.toString().trim();
             }
         }
         final String t0 = title, f0 = fastLine, s0 = stage;

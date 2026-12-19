@@ -80,7 +80,7 @@ public class BattleView extends View {
         }
         // 下のボタン
         float by = h - 34 * dp, bh = 26 * dp;
-        String[] labels = {"技1かえる", rows.length > 0 ? "①うった" : "", rows.length > 1 ? "②うった" : "", "リセット"};
+        String[] labels = {"技1かえる", rows.length > 0 ? "①うった" : "", rows.length > 1 ? "②うった" : "", "次の試合"};
         float bw = (w - 20 * dp - 3 * 6 * dp) / 4;
         for (int i = 0; i < 4; i++) {
             if (labels[i].isEmpty()) continue;
