@@ -82,7 +82,8 @@ public class ScanService extends Service {
 
     // 見た目でえらんだポケモンの候補（いい順）
     private final List<Integer> species = new ArrayList<>();
-    private int speciesIdx = 0, curCp = -1, curHp = -1;
+    private int speciesIdx = 0, curHp = -1;
+    private final java.util.Map<Integer, List<Integer>> cpMap = new java.util.HashMap<>();
 
     // 自動モード
     private volatile boolean auto = false;
@@ -354,33 +355,42 @@ public class ScanService extends Service {
             if (found.isEmpty()) for (int mi : mons) found.add(new Calc.Cand(mi, bars[0], bars[1], bars[2], -1));
             exact = true;
             species.clear();
-        } else if (rd.ok()) {
+        } else if (rd.hp > 0 && (rd.cp > 0 || !rd.cpFrags.isEmpty())) {
             // 見た目で決める（そのCPとHPになれるポケモンの中から）
-            List<Integer> fe = calc.feasible(rd.cp, rd.hp, 100);
+            boolean cpSure = rd.cp > 0;
+            List<Integer> fe = cpSure ? calc.feasible(rd.cp, rd.hp, 100) : calc.feasibleHp(rd.hp, 100);
             int ct = Vision.cardTop(px, W, H);
-            int y0 = rd.cpBottom > 0 ? rd.cpBottom + H / 200 : (int) (H * 0.10);
+            // CPがちゃんと読めたらその下から。かくれてたらポケモンが上まであるから画面の上から
+            int y0 = cpSure && rd.cpBottom > 0 ? rd.cpBottom + H / 200 : (int) (H * 0.045);
             int y1 = ct > 0 ? ct - 16 * W / 1080 : (int) (H * 0.40);
             float[] f = y1 - y0 > H * 0.08 ? Vision.feature(px, W, H, y0, y1) : null;
             List<Integer> order = new ArrayList<>();
             if (f != null) for (Vision.Guess g : vision.rank(f, fe)) order.add(g.mon);
-            if (order.isEmpty()) {
-                for (int mi : rd.mons) if (fe.contains(mi)) order.add(mi);
-                if (order.isEmpty()) {
-                    ui(() -> ov.showMessage("ポケモンが見えない…\nパネルがかぶってたら動かしてね"));
-                    lastRead = null;
-                    afterRead(null);
-                    return;
-                }
-            } else if (!rd.mons.isEmpty()) {
+            if (order.isEmpty()) for (int mi : rd.mons) if (fe.contains(mi)) order.add(mi);
+            if (!order.isEmpty() && !rd.mons.isEmpty()) {
                 // 見た目の上位3つでまよってる時だけ、名前で決める
                 for (int k = 0; k < Math.min(3, order.size()); k++) {
                     if (rd.mons.contains(order.get(k))) { order.add(0, order.remove(k)); break; }
                 }
             }
-            species.clear();
-            for (int k = 0; k < Math.min(5, order.size()); k++) species.add(order.get(k));
-            speciesIdx = 0; curCp = rd.cp; curHp = rd.hp;
-            lastCp = rd.cp; lastHp = rd.hp;
+            species.clear(); cpMap.clear();
+            for (int k = 0; k < order.size() && species.size() < 5 && k < 40; k++) {
+                int mi = order.get(k);
+                List<Integer> cps = new ArrayList<>();
+                if (cpSure) cps.add(rd.cp);
+                else for (int v : calc.cpsFor(mi, rd.hp, 100)) if (Parser.fits(v, rd.cpFrags)) cps.add(v);
+                if (cps.isEmpty() || cps.size() > 6) continue;
+                species.add(mi); cpMap.put(mi, cps);
+            }
+            if (species.isEmpty()) {
+                String msg = cpSure ? "ポケモンが見えない…\nパネルがかぶってたら動かしてね" : "CPがポケモンにかくれて読めない…";
+                ui(() -> ov.showMessage(msg));
+                lastRead = null;
+                afterRead(null);
+                return;
+            }
+            speciesIdx = 0; curHp = rd.hp;
+            lastHp = rd.hp;
             exact = false;
             setSpecies(species.get(0));
             lastRead = rd;
@@ -401,10 +411,13 @@ public class ScanService extends Service {
     /** このポケモンだとしたときの個体値の候補をだす */
     private void setSpecies(int mi) {
         lastMons = new ArrayList<>(Collections.singletonList(mi));
-        List<Calc.Cand> found = calc.search(mi, curCp, curHp, 100);
+        List<Integer> cps = cpMap.get(mi);
+        List<Calc.Cand> found = new ArrayList<>();
+        if (cps != null) for (int v : cps) found.addAll(calc.search(mi, v, curHp, 100));
+        lastCp = cps != null && cps.size() == 1 ? cps.get(0) : -1;
         if (found.isEmpty()) {
             final String nm = calc.mons[mi].full();
-            ui(() -> ov.showMessage(nm + " CP" + curCp + " HP" + curHp + "\n読みまちがいかも…もう一回うつしてみて"));
+            ui(() -> ov.showMessage(nm + " HP" + curHp + "\n読みまちがいかも…もう一回うつしてみて"));
             return;
         }
         sortAndShow(found);
@@ -450,14 +463,14 @@ public class ScanService extends Service {
         final String[] tag = judge(thr);  // {リーグ, ラベル, 名前用の文字} か null
         long t = 500;
         if (tag != null && (act == 0 || act == 2)) {
-            final float sx = prefs().getFloat("starX", 0.093f) * W, sy = prefs().getFloat("starY", 0.105f) * H;
+            final float sx = prefs().getFloat("starX", 0.903f) * W, sy = prefs().getFloat("starY", 0.077f) * H;
             bg.postDelayed(() -> {
                 if (!auto) return;
                 if (!starFilled((int) sx, (int) sy)) { a.tap(sx, sy); ui(() -> ov.flash("☆つけた " + tag[1])); }
             }, t);
             t += 900;
         }
-        if (tag != null && (act == 1 || act == 2) && rd.nameRect != null && !hasTag(rd.nameText)) {
+        if (tag != null && (act == 1 || act == 2) && rd.nameRect != null && isPlainName(rd.nameText, calc.mons[cands.get(0).mon].name)) {
             final int[] nr = rd.nameRect;
             final String newName = makeName(calc.mons[cands.get(0).mon].name, tag[2]);
             bg.postDelayed(() -> { if (auto) a.tap((nr[0] + nr[2]) / 2f, (nr[1] + nr[3]) / 2f); }, t);
@@ -512,6 +525,13 @@ public class ScanService extends Service {
             best = new String[]{lg, calc.mons[m].name + " " + label, label};
         }
         return best;
+    }
+
+    /** 名前がポケモンのままのときだけ変える（自分でつけたニックネームはこわさない） */
+    private static boolean isPlainName(String name, String species) {
+        if (name == null) return false;
+        String n = Parser.nameNorm(name), s = Kana.norm(species);
+        return n.equals(s) || (n.length() >= 3 && Parser.dist(n, s) <= 1);
     }
 
     private static boolean hasTag(String name) {
@@ -589,8 +609,8 @@ public class ScanService extends Service {
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT);
         calibLp.gravity = Gravity.TOP | Gravity.LEFT;
-        calibLp.x = (int) (prefs().getFloat("starX", 0.093f) * W - size / 2f);
-        calibLp.y = (int) (prefs().getFloat("starY", 0.105f) * H - 30 * d);
+        calibLp.x = (int) (prefs().getFloat("starX", 0.903f) * W - size / 2f);
+        calibLp.y = (int) (prefs().getFloat("starY", 0.077f) * H - 30 * d);
         wm.addView(calibView, calibLp);
     }
 

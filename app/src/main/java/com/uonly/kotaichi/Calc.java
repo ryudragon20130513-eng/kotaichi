@@ -179,6 +179,29 @@ public final class Calc {
         return out;
     }
 
+    /** そのHPになれるポケモンぜんぶ（CPが読めないとき用） */
+    public List<Integer> feasibleHp(int hpv, int maxIdx) {
+        List<Integer> out = new ArrayList<>();
+        for (int mi = 0; mi < mons.length; mi++) {
+            boolean ok = false;
+            for (int i = 0; i <= maxIdx && !ok; i++)
+                for (int h = 0; h < 16; h++) if (hp(mons[mi], h, i) == hpv) { ok = true; break; }
+            if (ok) out.add(mi);
+        }
+        return out;
+    }
+
+    /** そのHPのときありえるCPぜんぶ */
+    public java.util.TreeSet<Integer> cpsFor(int mi, int hpv, int maxIdx) {
+        java.util.TreeSet<Integer> s = new java.util.TreeSet<>();
+        Mon m = mons[mi];
+        for (int i = 0; i <= maxIdx; i++) for (int h = 0; h < 16; h++) {
+            if (hp(m, h, i) != hpv) continue;
+            for (int a = 0; a < 16; a++) for (int d = 0; d < 16; d++) s.add(cp(m, a, d, h, i));
+        }
+        return s;
+    }
+
     /** CPと個体値からLvをさがす（評価画面用）。見つからなければ -1 */
     public int levelFor(int mi, int a, int d, int h, int cpv, int hpv) {
         Mon m = mons[mi];

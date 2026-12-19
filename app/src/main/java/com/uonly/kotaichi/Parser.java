@@ -23,6 +23,7 @@ final class Parser {
         List<Integer> mons = new ArrayList<>();
         String rawName = "";
         String nameText = null;
+        List<String> cpFrags = new ArrayList<>();
         int[] nameRect = null;
         boolean ok() { return cp > 0 && hp > 0; }
     }
@@ -31,25 +32,42 @@ final class Parser {
 
     static Reading parse(List<Line> lines, int W, int H, Calc calc) {
         Reading R = new Reading();
-        // ---- CP（画面の上のほう）----
+        // ---- CP（画面の上のほう）。ポケモンにかくれて一部しか読めないときは「かけら」をとっておく ----
         int bestH = 0;
         for (Line ln : lines) {
             if (ln.cy() > H * 0.24) continue;
-            String t = up(ln.text);
-            int k = t.indexOf("CP");
-            if (k >= 0) {
-                int v = digits(t.substring(k + 2));
-                if (v >= 10 && v <= 9999 && ln.hgt() > bestH) { R.cp = v; bestH = ln.hgt(); R.cpBottom = ln.b; }
-            }
+            String t = Normalizer.normalize(ln.text, Normalizer.Form.NFKC).toUpperCase(Locale.ROOT);
+            int k = t.replace(" ", "").indexOf("CP") >= 0 ? t.indexOf("C") : -1;
+            if (k < 0) continue;
+            int p = t.indexOf('P', k);
+            if (p < 0) continue;
+            List<String> fr = frags(t.substring(p + 1));
+            if (fr.isEmpty()) continue;
+            if (ln.hgt() <= bestH) continue;
+            bestH = ln.hgt();
+            R.cpBottom = ln.b;
+            if (fr.size() == 1 && fr.get(0).length() >= 2 && fr.get(0).length() <= 4) { R.cp = Integer.parseInt(fr.get(0)); R.cpFrags = fr; }
+            else { R.cp = -1; R.cpFrags = fr; }
         }
-        if (R.cp < 0) { // 「CP」が読めなくて数字だけのとき
+        if (R.cp < 0 && R.cpFrags.isEmpty()) { // 「CP」が読めなくて数字だけのとき
+            List<Line> parts = new ArrayList<>();
             for (Line ln : lines) {
-                if (ln.cy() > H * 0.24 || ln.cx() < W * 0.25 || ln.cx() > W * 0.75) continue;
-                String t = up(ln.text);
-                if (!t.matches("[0-9OILSBZ|]{2,4}")) continue;
-                int v = digits(t);
-                if (v >= 10 && ln.hgt() > bestH && ln.hgt() > H * 0.015) { R.cp = v; bestH = ln.hgt(); R.cpBottom = ln.b; }
+                if (ln.cy() > H * 0.20 || ln.cy() < H * 0.035 || ln.cx() < W * 0.2 || ln.cx() > W * 0.8) continue;
+                if (ln.hgt() < H * 0.012) continue;
+                String t = up(ln.text).replaceFirst("^C?P?", "");
+                if (!t.matches("[0-9OILSBZ|]{1,4}")) continue;
+                parts.add(ln);
             }
+            parts.sort((x, y) -> Integer.compare(x.l, y.l));
+            List<String> fr = new ArrayList<>();
+            for (Line ln : parts) {
+                String raw = Normalizer.normalize(ln.text, Normalizer.Form.NFKC).toUpperCase(Locale.ROOT).trim().replaceFirst("^C?\\s*P?", "");
+                fr.addAll(frags(raw));
+            }
+            if (fr.size() > 1 || parts.size() > 1) { int tot = 0; for (String s : fr) tot += s.length(); if (tot > 4) fr.clear(); }
+            if (fr.size() == 1 && fr.get(0).length() >= 2) { R.cp = Integer.parseInt(fr.get(0)); R.cpFrags = fr; }
+            else R.cpFrags = fr;
+            for (Line ln : parts) R.cpBottom = Math.max(R.cpBottom, ln.b);
         }
         // ---- HP ----
         int hpY = -1;
@@ -107,6 +125,47 @@ final class Parser {
     static String up(String s) {
         s = Normalizer.normalize(s, Normalizer.Form.NFKC).toUpperCase(Locale.ROOT);
         return s.replaceAll("\\s", "");
+    }
+
+    /** 数字のかたまりに分ける。"4 56" → [4, 56] */
+    static List<String> frags(String s) {
+        List<String> out = new ArrayList<>();
+        StringBuilder b = new StringBuilder();
+        int junk = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char d = dig(s.charAt(i));
+            if (d != 0) { b.append(d); junk = 0; continue; }
+            if (b.length() > 0) { out.add(b.toString()); b.setLength(0); }
+            if (s.charAt(i) != ' ' && ++junk > 3) break;
+        }
+        if (b.length() > 0) out.add(b.toString());
+        int total = 0;
+        for (String f : out) total += f.length();
+        if (total > 4) return new ArrayList<>();
+        return out;
+    }
+
+    private static char dig(char c) {
+        if (c >= '0' && c <= '9') return c;
+        if (c == 'O' || c == 'D' || c == 'Q') return '0';
+        if (c == 'I' || c == 'L' || c == '|' || c == '!') return '1';
+        if (c == 'S') return '5';
+        if (c == 'B') return '8';
+        if (c == 'Z') return '2';
+        if (c == 'G') return '6';
+        return 0;
+    }
+
+    /** CPの数字がかけらと合うか（かけらが順番に入ってる） */
+    static boolean fits(int cp, List<String> fr) {
+        String s = String.valueOf(cp);
+        int pos = 0, total = 0;
+        for (String f : fr) {
+            int k = s.indexOf(f, pos);
+            if (k < 0) return false;
+            pos = k + f.length(); total += f.length();
+        }
+        return total < s.length() || fr.size() == 1 && total == s.length();
     }
 
     /** 先頭から数字っぽいところを読む（O→0 とか） */
