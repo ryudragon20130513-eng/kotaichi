@@ -469,6 +469,7 @@ public class ScanService extends Service {
     private int[] lastBars = null;
     private List<String> lastFrags = new ArrayList<>();
     private long stateToken = 0;
+    private boolean triedMenu = false;
 
     private SharedPreferences prefs() { return getSharedPreferences("kotaichi", MODE_PRIVATE); }
 
@@ -478,7 +479,13 @@ public class ScanService extends Service {
         bg.postDelayed(() -> {
             if (!auto || stateToken != my || autoState != st) return;
             AutoService a = AutoService.inst;
-            if (st == ST_MENU || st == ST_APPRAISE) {
+            if (st == ST_APPRAISE && !triedMenu && a != null) {
+                // メダルで評価がひらかなかった → メニューからためす
+                triedMenu = true;
+                a.tap(W * 0.861f, H * 0.940f);
+                autoState = ST_MENU;
+                armTimeout(4000);
+            } else if (st == ST_MENU || st == ST_APPRAISE) {
                 // メニューか評価がひらけなかった → もどって次へ
                 if (a != null) a.back();
                 ui(() -> ov.flash("評価がひらけなかった。次へ"));
@@ -509,14 +516,21 @@ public class ScanService extends Service {
             pending = null;
             return;
         }
-        // 新しいポケモン → メニューから評価をひらく
+        // 新しいポケモン → 右下のメダルをおして評価をひらく
+        final float mx = W * 0.861f, my = H * 0.842f;
+        int[] mk = mask;
+        if (mk != null && mx >= mk[0] && mx <= mk[2] && my >= mk[1] && my <= mk[3]) {
+            ui(() -> ov.flash("パネルが評価のメダルにかぶってる。動かしてね"));
+            return;
+        }
         autoBusy = true;
         bg.postDelayed(() -> {
             autoBusy = false;
             if (!auto) return;
-            a.tap(W * 0.861f, H * 0.940f);
-            autoState = ST_MENU;
-            armTimeout(4000);
+            triedMenu = false;
+            a.tap(mx, my);
+            autoState = ST_APPRAISE;
+            armTimeout(4500);
         }, 400);
     }
 

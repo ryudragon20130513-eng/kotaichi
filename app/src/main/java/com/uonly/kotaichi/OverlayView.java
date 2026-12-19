@@ -141,7 +141,7 @@ public class OverlayView extends View {
             txt.setTextAlign(Paint.Align.LEFT); txt.setTextSize(15 * dp); txt.setColor(Color.rgb(255, 224, 102));
             c.drawText("評価をひらくと個体値が出るよ", 10 * dp, top + 52 * dp, txt);
             txt.setTextSize(11 * dp); txt.setColor(Color.rgb(200, 214, 255));
-            c.drawText("（メニュー → 評価する）", 10 * dp, top + 74 * dp, txt);
+            c.drawText("（右下のメダルをおす）", 10 * dp, top + 74 * dp, txt);
             drawFlash(c, w, h);
             return;
         }
