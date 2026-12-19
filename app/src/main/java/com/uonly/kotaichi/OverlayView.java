@@ -90,6 +90,7 @@ public class OverlayView extends View {
         c.drawRoundRect(all, r, r, bg);
         if (collapsed) {
             txt.setTextSize(14 * dp); txt.setColor(Color.WHITE); txt.setTextAlign(Paint.Align.CENTER);
+            txt.setColor(autoOn ? Color.rgb(79, 209, 165) : Color.WHITE);
             c.drawText(reading ? "…" : "IV", w / 2, h / 2 + 5 * dp, txt);
             return;
         }

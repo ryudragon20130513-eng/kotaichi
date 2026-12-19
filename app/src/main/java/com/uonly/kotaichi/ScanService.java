@@ -203,10 +203,8 @@ public class ScanService extends Service {
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT);
         lp.gravity = Gravity.TOP | Gravity.LEFT;
-        if (sp.getBoolean("startCollapsed", false)) {
-            ov.setCollapsed(true);
-            lp.width = ov.wantWidth(W); lp.height = ov.wantHeight();
-        }
+        ov.setCollapsed(true); // さいしょは小さい「IV」ロゴだけ
+        lp.width = ov.wantWidth(W); lp.height = ov.wantHeight();
         placePanel();
         ov.setListener(new OverlayView.Listener() {
             @Override public void onMove(int dx, int dy, boolean end) {
@@ -232,7 +230,8 @@ public class ScanService extends Service {
                 });
             }
             @Override public void onToggle() {
-                ov.setCollapsed(!ov.isCollapsed());
+                if (ov.isCollapsed()) { showMenu(); return; }
+                ov.setCollapsed(true);
                 lp.width = ov.wantWidth(W); lp.height = ov.wantHeight();
                 placePanel();
                 wm.updateViewLayout(ov, lp);
@@ -509,6 +508,89 @@ public class ScanService extends Service {
 
 
 
+
+    // ================= 「IV」ロゴのメニュー =================
+    private MenuView menu;
+
+    private void showMenu() {
+        if (menu != null) { hideMenu(); return; }
+        menu = new MenuView(this);
+        boolean battleMode = prefs().getInt("panelMode", 0) == 1;
+        menu.current = battleMode ? 1 : auto ? (prefs().getInt("autoMode", 0) == 1 ? 2 : 0) : -1;
+        WindowManager.LayoutParams mlp = new WindowManager.LayoutParams(menu.wantWidth(), menu.wantHeight(),
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+                PixelFormat.TRANSLUCENT);
+        mlp.gravity = Gravity.TOP | Gravity.LEFT;
+        mlp.x = W - mlp.width - (int) (8 * getResources().getDisplayMetrics().density);
+        mlp.y = Math.max(0, lp.y - mlp.height - (int) (6 * getResources().getDisplayMetrics().density));
+        menu.setListener(i -> { hideMenu(); pick(i); });
+        wm.addView(menu, mlp);
+    }
+
+    private void hideMenu() {
+        try { if (menu != null) wm.removeView(menu); } catch (Exception ignored) { }
+        menu = null;
+    }
+
+    /** パネルを大きく出す／ロゴにもどす */
+    private void setPanel(boolean open) {
+        ov.setVisibility(View.VISIBLE);
+        ov.setCollapsed(!open);
+        lp.width = ov.wantWidth(W); lp.height = ov.wantHeight();
+        placePanel();
+        try { wm.updateViewLayout(ov, lp); } catch (Exception ignored) { }
+        updateMask();
+    }
+
+    private void startAuto() {
+        if (AutoService.inst == null) {
+            Toast.makeText(this, "自動でやるには、アプリで「自動操作の許可」をオンにしてね", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (auto) return;
+        if (runner != null) { main.postDelayed(this::startAuto, 400); return; } // 前のがまだ止まりきってない
+        auto = true;
+        ov.setAuto(true);
+        startRunner();
+    }
+
+    private void stopAutoNow() {
+        auto = false;
+        ov.setAuto(false);
+    }
+
+    private void pick(int i) {
+        switch (i) {
+            case 0: // 個体値チェック
+            case 2: // 手持ち登録
+                int mode = i == 0 ? 0 : 1;
+                boolean restart = auto && prefs().getInt("autoMode", 0) != mode;
+                prefs().edit().putInt("autoMode", mode).putInt("panelMode", 0).apply();
+                applyMode();
+                setPanel(true);
+                if (restart) {
+                    stopAutoNow();
+                    main.postDelayed(this::startAuto, 900); // 前の自動が止まってから
+                } else startAuto();
+                ov.flash(i == 0 ? "個体値チェックをはじめるよ" : "手持ち登録をはじめるよ");
+                break;
+            case 1: // バトル
+                stopAutoNow();
+                prefs().edit().putInt("panelMode", 1).apply();
+                applyMode();
+                break;
+            case 3: // とじる
+                stopAutoNow();
+                if (prefs().getInt("panelMode", 0) == 1) { prefs().edit().putInt("panelMode", 0).apply(); applyMode(); }
+                setPanel(false);
+                break;
+            default:
+                break;
+        }
+    }
+
     // ================= 手持ち =================
     private void saveExact() {
         if (cands.isEmpty() || lastCp <= 0 || lastHp <= 0) return;
@@ -634,6 +716,7 @@ public class ScanService extends Service {
             @Override public void onClose() {
                 prefs().edit().putInt("panelMode", 0).apply();
                 applyMode();
+                setPanel(false);
             }
             @Override public void onLeague() {
                 synchronized (battle) {
@@ -1472,6 +1555,7 @@ public class ScanService extends Service {
         battleThread = null;
         try { if (bv != null) wm.removeView(bv); } catch (Exception ignored) { }
         try { if (box != null) box.save(); } catch (Exception ignored) { }
+        hideMenu();
         try { if (ov != null) wm.removeView(ov); } catch (Exception ignored) { }
         try { if (calibView != null) wm.removeView(calibView); } catch (Exception ignored) { }
         ov = null;
