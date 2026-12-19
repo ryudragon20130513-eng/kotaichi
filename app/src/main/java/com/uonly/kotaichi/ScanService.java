@@ -241,7 +241,7 @@ public class ScanService extends Service {
             lp.y = (int) (H * 0.49f);
         } else {
             lp.x = (W - lp.width) / 2;
-            int top = (int) (H * 0.556f), bottomLimit = (int) (H * 0.735f);
+            int top = (int) (H * 0.488f), bottomLimit = (int) (H * 0.655f);
             if (top + lp.height > bottomLimit) top = Math.max((int) (H * 0.49f), bottomLimit - lp.height);
             lp.y = top;
         }
@@ -502,7 +502,7 @@ public class ScanService extends Service {
     // ================= 自動（決まった場所をパッとおす版） =================
     // 場所（1080x2340の画面で見た位置を割合にしたもの）
     private static final float MEDAL_X = 0.861f, MEDAL_Y = 0.842f;   // 評価のメダル（右下の1個上）
-    private static final float LEADER_X = 0.70f, LEADER_Y = 0.74f;   // 評価をとじる：下のキャラクター
+    private static final float LEADER_X = 0.78f, LEADER_Y = 0.775f;  // 評価をとじる：下のキャラクターの体（セリフが長くてもとどく）
     private static final float STAR_X = 0.903f, STAR_Y = 0.077f;     // ☆
     private static final float OK_X = 0.50f, OK_Y = 0.538f;          // ニックネームのOK
     private static final float SWIPE_Y = 0.28f;

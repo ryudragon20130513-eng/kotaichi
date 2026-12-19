@@ -98,6 +98,9 @@ final class Parser {
             if (ln.cy() < H * 0.26 || ln.cy() > H * 0.66) continue;
             if (hpY > 0 && (ln.cy() > hpY || ln.cy() < hpY - H * 0.12)) continue;
             String raw = nameNorm(ln.text);
+            // うしろについた「ML46位」とかを切る
+            java.util.regex.Matcher tg = java.util.regex.Pattern.compile("[A-Za-z0-9].*$").matcher(raw);
+            if (tg.find() && tg.start() >= 2) raw = raw.substring(0, tg.start());
             if (raw.length() < 2 || raw.matches(".*\\d.*")) continue;
             List<Integer> hit = calc.byName.get(raw);
             int score;
@@ -116,7 +119,14 @@ final class Parser {
                     }
                 }
                 if (bestN != null && !tie) { found = calc.byName.get(bestN); score = bestD; }
-                else score = 99;
+                else {
+                    // 「ヤンチャムML46位」みたいに、ポケモンの名前のうしろに何かついてる
+                    String pre = null;
+                    for (String n : calc.byName.keySet())
+                        if (n.length() >= 2 && raw.startsWith(n) && (pre == null || n.length() > pre.length())) pre = n;
+                    if (pre != null) { found = calc.byName.get(pre); score = 0; }
+                    else score = 99;
+                }
             }
             if (found != null && score < bestScore) { bestScore = score; R.mons = new ArrayList<>(found); R.rawName = raw; R.nameExact = score == 0; }
         }
